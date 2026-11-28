@@ -13,8 +13,11 @@ binary="$(realpath "$2")"
 # Refuse any pre-existing guarded workload or boot marker. Never take over
 # a configured host. The CI job is disposable even if a test is interrupted.
 shopt -s nullglob
-existing=(/sys/fs/cgroup/gavel-agent-* /sys/fs/bpf/gavel-agents/gavel-agent-* /run/gavel-guarded-lifecycle/*.recovery.json /run/gavel-guarded-lifecycle/boot-ready.json)
-(( ${#existing[@]} == 0 )) || { echo "unexpected pre-existing guarded state"; exit 1; }
+existing=(/sys/fs/cgroup/gavel-agent-* /sys/fs/bpf/gavel-agents/gavel-agent-* /run/gavel-guarded-lifecycle/*.recovery.json)
+if [[ -e /run/gavel-guarded-lifecycle/boot-ready.json || -L /run/gavel-guarded-lifecycle/boot-ready.json ]]; then
+  existing+=(/run/gavel-guarded-lifecycle/boot-ready.json)
+fi
+(( ${#existing[@]} == 0 )) || { printf "unexpected pre-existing guarded state: %s\\n" "${existing[@]}"; exit 1; }
 tmp="$(mktemp -d /run/gavel-systemd-proof-XXXXXXXX)"
 chmod 0755 "$tmp"
 boot="gavel-ci-boot-$$.service"
