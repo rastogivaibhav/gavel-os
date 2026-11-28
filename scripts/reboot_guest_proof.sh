@@ -25,7 +25,9 @@ if [[ ! -e "$state/phase1" ]]; then
   cp "$ready" "$state/old-ready.json"
   # Real guarded workload: its grandchild survives supervisor SIGKILL.
   # The original BPF links must still be present when guest reboot begins.
-  GAVEL_REQUIRE_BOOT_INIT=1 "$bin" run /bin/sh -c '/bin/sleep 600 & wait' >"$state/orphan.log" 2>&1 &
+  mkfifo "$state/orphan.fifo"
+  cat "$state/orphan.fifo" >"$state/orphan.log" &
+  GAVEL_REQUIRE_BOOT_INIT=1 "$bin" run /bin/sh -c '/bin/sleep 600 & wait' >"$state/orphan.fifo" 2>&1 &
   supervisor=$!
   cg=
   for i in $(seq 1 160); do
@@ -67,7 +69,7 @@ install -d -m 0700 /run/gavel-guarded-lifecycle
 install -m 0600 "$state/old-ready.json" "$ready"
 probe="$(mktemp -d /tmp/gavel-reboot-probe-XXXXXXXX)"
 chown 421348:421348 "$probe"
-if GAVEL_REQUIRE_BOOT_INIT=1 "$bin" run /usr/bin/touch "$probe/ran" >"$state/stale.log" 2>&1; then
+if GAVEL_REQUIRE_BOOT_INIT=1 "$bin" run /usr/bin/touch "$probe/ran" 2>&1 | tee "$state/stale.log"; then
   echo "SECURITY FAILURE: previous-boot readiness accepted"; exit 1
 fi
 cat "$state/stale.log"
