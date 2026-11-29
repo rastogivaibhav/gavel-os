@@ -50,7 +50,8 @@ touch /etc/gavel-reboot-proof-fixture
 cat >/etc/systemd/system/gavel-reboot-proof.service <<'UNIT'
 [Unit]
 Description=Disposable GavelOS two-boot proof
-After=cloud-final.service
+After=local-fs.target
+ConditionPathExists=/etc/gavel-reboot-proof-fixture
 [Service]
 Type=oneshot
 ExecStart=/bin/bash /usr/local/lib/gavel-reboot-proof/scripts/reboot_guest_proof.sh
@@ -61,6 +62,7 @@ TTYPath=/dev/ttyS0
 [Install]
 WantedBy=multi-user.target
 UNIT
+systemctl mask systemd-networkd-wait-online.service NetworkManager-wait-online.service
 systemctl daemon-reload
 systemctl enable gavel-reboot-proof.service
 systemctl start --no-block gavel-reboot-proof.service
