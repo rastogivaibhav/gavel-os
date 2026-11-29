@@ -43,10 +43,8 @@ if [[ ! -e "$state/phase1" ]]; then
   name="${cg##*/}"
   for suffix in '' _v6 _udp4 _udp6; do [[ -e "/sys/fs/bpf/gavel-agents/$name$suffix" ]]; done
   kill -KILL "$supervisor"
-  set +e
-  wait "$supervisor"
-  status=$?
-  set -e
+  status=0
+  wait "$supervisor" || status=$?
   [[ "$status" == 137 ]]
   grep -qx 'populated 1' "$cg/cgroup.events"
   for suffix in '' _v6 _udp4 _udp6; do [[ -e "/sys/fs/bpf/gavel-agents/$name$suffix" ]]; done
