@@ -51,18 +51,20 @@ cat >/etc/systemd/system/gavel-reboot-proof.service <<'UNIT'
 [Unit]
 Description=Disposable GavelOS two-boot proof
 After=local-fs.target
+Conflicts=serial-getty@ttyS0.service
+Before=serial-getty@ttyS0.service
 ConditionPathExists=/etc/gavel-reboot-proof-fixture
 [Service]
 Type=oneshot
 ExecStart=/bin/bash /usr/local/lib/gavel-reboot-proof/scripts/reboot_guest_proof.sh
 TimeoutStartSec=300
-StandardOutput=tty
+StandardOutput=append:/dev/ttyS0
 StandardError=inherit
-TTYPath=/dev/ttyS0
 [Install]
 WantedBy=multi-user.target
 UNIT
-systemctl mask systemd-networkd-wait-online.service NetworkManager-wait-online.service
+systemctl mask systemd-networkd-wait-online.service NetworkManager-wait-online.service serial-getty@ttyS0.service
+systemctl stop serial-getty@ttyS0.service
 systemctl daemon-reload
 systemctl enable gavel-reboot-proof.service
 systemctl start --no-block gavel-reboot-proof.service
@@ -82,6 +84,7 @@ timeout --kill-after=30s 900s qemu-system-x86_64 "${accel[@]}" \
 status=$?
 set -e
 printf 'qemu_exit=%s\n' "$status" | tee -a "$evidence/environment.txt"
+tail -n 120 "$evidence/serial.log" || true
 [[ "$status" == 0 ]]
 python3 - "$evidence" <<'PY'
 import hashlib,json,re,sys
