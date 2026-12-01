@@ -1,6 +1,6 @@
 # T13 security acceptance review — 2026-11-28
 
-Decision: **OPEN / PARTIALLY VERIFIED**. Scope: cooperating trusted Linux host, guarded launcher, A0/A1 unprivileged workloads, documented supported profiles and kernel prerequisites. Not a general OS sandbox certification. P0.7 independent reproduction remains deferred by owner. Issue #3 must not close on implementation alone.
+Decision: **OPEN / PARTIALLY VERIFIED — actual reboot gate passed 2026-11-30**. Scope: cooperating trusted Linux host, guarded launcher, A0/A1 unprivileged workloads, documented supported profiles and kernel prerequisites. Not a general OS sandbox certification. P0.7 independent reproduction remains deferred by owner. Issue #3 must not close on implementation alone.
 
 | Acceptance item | Evidence / status | Outstanding qualification |
 |---|---|---|
@@ -12,8 +12,8 @@ Decision: **OPEN / PARTIALLY VERIFIED**. Scope: cooperating trusted Linux host, 
 | Active control plane unavailable, changed, revoked, degraded | Run 46174992448, 23/23, real parent and descendant termination | Polling window nominal ~10 s, not hard expiry; auth/transport trust and stalled supervisor remain limits |
 | Fresh approved controlled restart and pre-spawn race | Run 46175821752, 24/24 | Trusted operator supplies digest and predecessor; not signed authorization, one-time capability or automatic restart |
 | Boot gate, unknown state refusal and recovery | Run 46176084233, 25/25 | Synthetic wrong boot ID, not actual host reboot |
-| Real systemd dependency execution | Initial run 46176275173 failed preflight due literal filename check; run 46188649835 proved negative dependency control but positive launch refused unsafe journal socket | Corrected example unit uses trusted write-only pipe to systemd-cat with pipefail; complete rerun required. Do not weaken descriptor restrictions |
-| Real host reboot | Proposed nested QEMU guest runner; IMPLEMENTED_UNVERIFIED | Need distinct actual kernel boot UUIDs, surviving orphan and four pins pre-reboot, old state absent, previous real marker refused, new guarded launch, full log integrity |
+| Real systemd dependency execution | Initial run 46176275173 failed preflight due literal filename check; run 46188649835 proved negative dependency control but positive launch refused unsafe journal socket | Corrected example unit uses trusted write-only pipe to systemd-cat with pipefail; positive and negative controls passed in run 46387537964. Do not weaken descriptor restrictions |
+| Real host reboot | KERNEL_TESTED — run 46387537980 passed actual two-boot acceptance | All listed assertions passed; archive and serial SHA-256 verified. Orderly guest reboot only; not independent reproduction. |
 | Shutdown and cleanup | Existing real child/descendant cleanup, lifecycle recovery and receipt proof | Explicit systemd SIGTERM/stop on long-lived production Type=simple unit and failed kill/emptiness adversarial paths need dedicated evidence |
 | Independent review and formal release | P0.7 deferred; PRs #30–#33 remain stacked and unmerged | Require exact-head green CI, evidence verification, owner merge approval, master CI and explicit scoped acceptance; no claim of third-party certification |
 
@@ -23,4 +23,12 @@ Run scripts/reboot_vm_proof.sh --isolated-vm NEW_EVIDENCE_DIR as non-root on an 
 
 ## Closure
 
-Do not conflate a green kernel suite with a successful reboot proof. Complete the failed systemd acceptance, execute real reboot CI, independently check evidence archive/log hashes against the exact tested tree, resolve or explicitly scope the remaining adverse cases, then obtain owner approval to merge in dependency order and verify master. P0.7 remains separate. No issue closure authorized by this review.
+Do not conflate a green kernel suite with a successful reboot proof. Systemd and reboot CI passed; archive/log hashes and tested tree reconciled below. Resolve or explicitly scope the remaining adverse cases, then obtain owner approval to merge in dependency order and verify master. P0.7 remains separate. No issue closure authorized by this review.
+
+## Verified evidence reconciliation — 2026-12-01
+
+- [Standard CI](https://github.com/rastogivaibhav/gavel-os/actions/runs/46387537964): all six jobs successful; [kernel archive](https://github.com/rastogivaibhav/gavel-os/actions/runs/46387537964/artifacts/15361990738) downloaded SHA-256 verified: 25e78efeb1a3d7bcc3cedb422d64d5bb168465a7cf79ad3764dba391cf001f2b.
+- [Reboot CI](https://github.com/rastogivaibhav/gavel-os/actions/runs/46387537980): success, QEMU exit 0; [archive](https://github.com/rastogivaibhav/gavel-os/actions/runs/46387537980/artifacts/15362725398) downloaded SHA-256 verified: 1478a9ba5dea09fd51d6e11e943fa9731d3b67649cdd69af1198565200d87383.
+- Tested PR head 613c3c51da8499b0612427390b8c4b9173704279; checkout merge 111277a0e79cc932e1cd18a4e89c14b9da50f4d1 has identical tree b83831340c1a1ee2478a730ebf5318dba27e9222 (GitHub commit API verified).
+- Actual boot UUIDs 907a0111-0567-4325-a240-386e761d91d1 and 43ddd445-fbe9-464e-80f8-36fdf92f92f7, Linux 7.0.0-38-generic. Both systemd positive/negative controls passed, prior orphan populated with four pins, stale marker refused, old state absent, fresh launch passed. Serial SHA-256 independently recomputed: 1dcf23ea80c2e5f0022856ed79eaab822006f1a3f9212e44e484cafe4f634dc7.
+- This is project-owned CI evidence, not independent execution. No reviews or merge approval recorded for PRs #30–#34. Next task: explicit remote-policy-source admission (missing credentials must not select local policy when remote authority is required). T13 remains open.
