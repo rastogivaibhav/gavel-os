@@ -247,3 +247,25 @@ func TestMandatoryRemoteAuthority(t *testing.T) {
 	t.Setenv("GAVEL_POLICY_AUTHORITY","typo")
 	if _,_,err := resolveLinuxRuntimePolicy(p); err == nil { t.Fatal("unknown authority accepted") }
 }
+
+func TestRemotePreflightCannotFallBackWhenCredentialsDisappear(t *testing.T) {
+	t.Setenv("GAVEL_POLICY_AUTHORITY", "")
+	t.Setenv("GAVEL_MACHINE_KEY", "")
+	t.Setenv("GAVEL_MONITORED_PIDS", "123")
+	t.Setenv("GAVEL_BLOCKED_IPS", "192.0.2.1")
+	p := readyLinuxPreflight()
+	p.PolicySource = "control_plane"
+	if _, _, err := resolveLinuxRuntimePolicy(p); err == nil {
+		t.Fatal("remote-selected preflight fell back to local policy")
+	}
+	p.PolicySource = "local_env"
+	cfg, status, err := resolveLinuxRuntimePolicy(p)
+	if err != nil || status != "offline" || !linuxPolicyConfigured(cfg) {
+		t.Fatalf("explicit local deployment regressed: status=%s err=%v", status, err)
+	}
+	t.Setenv("GAVEL_POLICY_AUTHORITY", "remote-required")
+	t.Setenv("GAVEL_MACHINE_KEY", "   ")
+	if _, _, err := resolveLinuxRuntimePolicy(p); err == nil {
+		t.Fatal("whitespace credential allowed local fallback")
+	}
+}
