@@ -268,7 +268,7 @@ func runLinuxPreflight() LinuxPreflightResult {
 
 	if policyErr != nil {
 		result.RuntimeMode = "audit_only"
-		if machineKey := os.Getenv("GAVEL_MACHINE_KEY"); machineKey != "" {
+		if result.PolicySource == "control_plane" {
 			result.ReasonCode = "CONTROL_PLANE_POLICY_UNAVAILABLE"
 		} else {
 			result.ReasonCode = "INVALID_RUNTIME_POLICY"
@@ -295,7 +295,15 @@ func linuxEBPFProgramReady(status string) bool {
 }
 
 func resolveLinuxRuntimePolicy(preflight LinuxPreflightResult) (LinuxEnforcerConfig, string, error) {
-	if os.Getenv("GAVEL_MACHINE_KEY") != "" {
+	authority := os.Getenv("GAVEL_POLICY_AUTHORITY")
+	if authority != "" && authority != "remote-required" {
+		return LinuxEnforcerConfig{}, "offline", fmt.Errorf("invalid GAVEL_POLICY_AUTHORITY")
+	}
+	key := strings.TrimSpace(os.Getenv("GAVEL_MACHINE_KEY"))
+	if authority == "remote-required" || preflight.PolicySource == "control_plane" || key != "" {
+		if key == "" {
+			return LinuxEnforcerConfig{}, "offline", fmt.Errorf("remote policy requires machine credentials")
+		}
 		policy, err := fetchRuntimePolicy(
 			linuxHostID(),
 			preflight.RuntimeOS,
@@ -307,6 +315,9 @@ func resolveLinuxRuntimePolicy(preflight LinuxPreflightResult) (LinuxEnforcerCon
 		)
 		if err != nil {
 			return LinuxEnforcerConfig{}, "degraded", err
+		}
+		if authority == "remote-required" && (policy.AuthStatus != "authenticated" || policy.ControlPlaneStatus != "online" || policy.ReasonCode != "POLICY_SYNC_READY" || policy.HostID != linuxHostID() || strings.TrimSpace(policy.PolicyVersion) == "") {
+			return LinuxEnforcerConfig{}, policy.ControlPlaneStatus, fmt.Errorf("remote policy authorization rejected")
 		}
 		config, err := linuxEnforcerConfigFromRuntimePolicy(policy)
 		if err != nil {
