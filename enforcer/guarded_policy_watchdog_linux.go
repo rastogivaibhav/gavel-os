@@ -23,6 +23,9 @@ func checkGuardedRemotePolicy(ctx context.Context, preflight LinuxPreflightResul
 	if err != nil {
 		return fmt.Errorf("remote policy refresh failed: %w", err)
 	}
+	if os.Getenv("GAVEL_POLICY_AUTHORITY") == "remote-required" && (policy.AuthStatus != "authenticated" || policy.ReasonCode != "POLICY_SYNC_READY" || policy.HostID != linuxHostID() || policy.PolicyVersion == "") {
+		return fmt.Errorf("remote policy authorization rejected")
+	}
 	if policy.ControlPlaneStatus != "online" {
 		return fmt.Errorf("remote policy status is not online")
 	}
