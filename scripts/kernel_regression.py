@@ -40,6 +40,7 @@ CASES = {
     "TestKernelMandatoryRemoteAdmission": 120,
     "TestKernelGuardedApprovedRestart": 90,
     "TestKernelGuardedBootInitialization": 90,
+    "TestKernelGuardedEnforcementFaults": 150,
 }
 # Subprocess entry points, not standalone assertions. Their parent tests invoke them.
 HELPERS = {
