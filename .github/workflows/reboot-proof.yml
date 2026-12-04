@@ -1,0 +1,37 @@
+name: Guarded Reboot Acceptance
+on:
+  pull_request:
+    branches: [main, master]
+    paths: ['enforcer/**', 'scripts/reboot_*', 'scripts/systemd_startup_proof.sh', 'deploy/systemd/**', '.github/workflows/reboot-proof.yml']
+  push:
+    branches: [main, master]
+    paths: ['enforcer/**', 'scripts/reboot_*', 'scripts/systemd_startup_proof.sh', 'deploy/systemd/**', '.github/workflows/reboot-proof.yml']
+jobs:
+  reboot:
+    if: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: enforcer/go.mod
+          cache: false
+      - name: Install disposable VM tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils genisoimage
+      - name: Execute real guest reboot proof
+        run: bash scripts/reboot_vm_proof.sh --isolated-vm reboot-evidence
+      - name: Upload reboot evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reboot-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: reboot-evidence/
+          if-no-files-found: error
+          retention-days: 30
