@@ -56,6 +56,8 @@ func TestEnforcementFaultSupervisor(t *testing.T) {
 		t.Fatal("missing marker")
 	}
 	expected := ""
+	var checkpoint func(string) error
+	var pinCount int
 	switch mode {
 	case "privilege":
 		mask := readEffectiveCapabilityMask()
@@ -76,11 +78,21 @@ func TestEnforcementFaultSupervisor(t *testing.T) {
 		if err := denyTestBPFCommand(command); err != nil {
 			t.Fatal(err)
 		}
+	case "partial-pin":
+		expected = "pinnable sendmsg4 BPF link required"
+		checkpoint = func(path string) error {
+			pinCount++
+			if _, err := os.Stat(path); err != nil { return err }
+			t.Logf("KERNEL PROOF: installed pin %d: %s", pinCount, path)
+			if pinCount == 2 { return denyTestBPFCommand(uint32(unix.BPF_OBJ_PIN)) }
+			return nil
+		}
 	case "healthy":
 	default:
 		t.Fatal("unknown fixture mode")
 	}
-	err := runGuardedAgent([]string{"/bin/sh", "-c", "printf parent > \"$1.parent\"; (printf descendant > \"$1.child\") & wait", "sh", marker})
+	err := runGuardedAgentWithPinCheckpoint([]string{"/bin/sh", "-c", "printf parent > \"$1.parent\"; (printf descendant > \"$1.child\") & wait", "sh", marker}, "", checkpoint)
+	if mode == "partial-pin" && pinCount != 2 { t.Fatalf("expected two real pins before injected failure, got %d", pinCount) }
 	if mode == "healthy" {
 		if err != nil {
 			t.Fatal(err)
@@ -152,7 +164,7 @@ func TestKernelGuardedEnforcementFaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"healthy", "privilege", "program-load", "pin", "healthy"} {
+	for _, mode := range []string{"healthy", "privilege", "program-load", "pin", "partial-pin", "healthy"} {
 		t.Run(mode, func(t *testing.T) {
 			marker := filepath.Join(dir, mode)
 			t.Setenv("GAVEL_TEST_ENFORCEMENT_FAULT", mode)
