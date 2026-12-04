@@ -25,9 +25,11 @@ work="gavel-ci-workload-$$.service"
 fixture="/sys/fs/cgroup/gavel-agent-$$"
 unitdir=/run/systemd/system
 made_fixture=0
+receiver_pid=""
 cleanup() {
   local status=$?
   trap - EXIT
+  if [[ -n "$receiver_pid" ]]; then kill "$receiver_pid" 2>/dev/null || true; wait "$receiver_pid" 2>/dev/null || true; fi
   journalctl -b -u "$boot" -u "$work" --no-pager || true
   systemctl stop "$work" "$boot" || status=1
   systemctl reset-failed "$work" "$boot" || true
@@ -44,6 +46,54 @@ install -d -m 0700 -o 421347 -g 421347 "$tmp/payload"
 printf '%s\n' 'GAVEL_CGROUP_PATH=/sys/fs/cgroup' > "$tmp/recovery.env"
 printf '%s\n' 'GAVEL_CGROUP_PATH=/sys/fs/cgroup' 'GAVEL_AGENT_UID=421347' 'GAVEL_AGENT_GID=421347' 'GAVEL_MACHINE_KEY=' 'GAVEL_BLOCKED_IPS=127.0.0.2' > "$tmp/workload.env"
 chmod 0600 "$tmp/"*.env
+cat > "$tmp/probe.py" <<'PY'
+import errno, os, pathlib, socket, subprocess, sys, time
+directory = pathlib.Path(sys.argv[1])
+role = sys.argv[2]
+child = None
+if role == "parent":
+    child = subprocess.Popen([sys.executable, __file__, str(directory), "child"])
+port = int((directory / "port").read_text())
+with socket.create_connection(("127.0.0.1", port), timeout=2):
+    pass
+try:
+    with socket.create_connection(("127.0.0.2", int((directory / "denied-port").read_text())), timeout=2):
+        raise RuntimeError("denied connection succeeded")
+except OSError as exc:
+    if exc.errno not in (errno.EPERM, errno.EACCES):
+        raise
+(directory / (role + ".pid")).write_text(str(os.getpid()))
+while True:
+    time.sleep(0.1)
+PY
+# Both receivers are real loopback listeners; the denied receiver must observe
+# zero connections rather than merely relying on a missing service.
+cat > "$tmp/receivers.py" <<'PY'
+import pathlib, select, socket, sys, time
+d = pathlib.Path(sys.argv[1])
+a = socket.socket()
+b = socket.socket()
+a.bind(("127.0.0.1", 0))
+b.bind(("127.0.0.2", 0))
+a.listen(8)
+b.listen(8)
+(d / "port").write_text(str(a.getsockname()[1]))
+(d / "denied-port").write_text(str(b.getsockname()[1]))
+allowed = denied = 0
+deadline = time.monotonic() + 55
+while time.monotonic() < deadline:
+    if (d / "receiver-stop").exists():
+        break
+    for s in select.select([a, b], [], [], 0.1)[0]:
+        conn, _ = s.accept()
+        conn.close()
+        if s is a: allowed += 1
+        else: denied += 1
+(d / "receiver-result").write_text(f"{allowed} {denied}")
+PY
+chmod 0644 "$tmp/probe.py" "$tmp/receivers.py"
+# Validate both embedded Python fixtures before any service or workload starts.
+python3 -m py_compile "$tmp/probe.py" "$tmp/receivers.py"
 # Exercise the shipped unit dependency and command lines. Names, fixture
 # paths, and workload Type=oneshot are test-only substitutions to make
 # systemctl synchronously report the payload outcome.
@@ -78,3 +128,58 @@ systemctl start "$work"
 residual=(/sys/fs/cgroup/gavel-agent-* /sys/fs/bpf/gavel-agents/gavel-agent-* /run/gavel-guarded-lifecycle/*.recovery.json)
 (( ${#residual[@]} == 0 ))
 echo "SYSTEMD PROOF: successful required boot service admitted unprivileged guarded workload; no residual cgroup or pins"
+
+# Repeat using the shipped Type=simple unit and a real parent/descendant.
+# The controller and receiver run outside the guarded workload.
+python3 "$tmp/receivers.py" "$tmp/payload" &
+receiver_pid=$!
+for _ in {1..100}; do
+  [[ -s "$tmp/payload/port" && -s "$tmp/payload/denied-port" ]] && break
+  sleep .05
+done
+[[ -s "$tmp/payload/port" && -s "$tmp/payload/denied-port" ]]
+sed -e "s|gavel-guarded-boot.service|$boot|g" \
+    -e "s|/usr/local/bin/gavel-enforcer|$tmp/gavel-enforcer|g" \
+    -e "s|/etc/gavel/guarded-workload.env|$tmp/workload.env|g" \
+    -e "s|/opt/gavel/workload|/usr/bin/python3 $tmp/probe.py $tmp/payload parent|g" \
+    "$root/deploy/systemd/gavel-guarded-workload.service.example" > "$unitdir/$work"
+systemd-analyze verify "$unitdir/$boot" "$unitdir/$work"
+systemctl daemon-reload
+systemctl start "$work"
+for _ in {1..200}; do
+  [[ -s "$tmp/payload/parent.pid" && -s "$tmp/payload/child.pid" ]] && break
+  sleep .05
+done
+[[ -s "$tmp/payload/parent.pid" && -s "$tmp/payload/child.pid" ]]
+pp="$(cat "$tmp/payload/parent.pid")"
+cp="$(cat "$tmp/payload/child.pid")"
+[[ "$pp" =~ ^[0-9]+$ && "$cp" =~ ^[0-9]+$ && "$pp" != "$cp" ]]
+mainpid="$(systemctl show -p MainPID --value "$work")"
+[[ "$(readlink -f "/proc/$mainpid/exe")" == "$tmp/gavel-enforcer" ]]
+cg="$(sed -n 's/^0:://p' "/proc/$pp/cgroup")"
+[[ "$cg" =~ ^/gavel-agent-[0-9]+$ ]]
+[[ "$(sed -n 's/^0:://p' "/proc/$cp/cgroup")" == "$cg" ]]
+for suffix in '' _v6 _udp4 _udp6; do
+  [[ -e "/sys/fs/bpf/gavel-agents/${cg#/}$suffix" ]]
+done
+systemctl stop "$work"
+[[ "$(systemctl show -p Result --value "$work")" == success ]]
+[[ "$(systemctl show -p ActiveState --value "$work")" == inactive ]]
+[[ ! -e "/sys/fs/cgroup$cg" ]]
+for suffix in '' _v6 _udp4 _udp6; do
+  [[ ! -e "/sys/fs/bpf/gavel-agents/${cg#/}$suffix" ]]
+done
+# A dead task may briefly remain a zombie awaiting PID 1 reaping. It cannot
+# execute; require that no surviving executable task remains.
+for pid in "$pp" "$cp"; do
+  if [[ -r "/proc/$pid/status" ]]; then
+    grep -q '^State:[[:space:]]*Z' "/proc/$pid/status"
+  fi
+done
+touch "$tmp/payload/receiver-stop"
+wait "$receiver_pid"
+receiver_pid=""
+[[ "$(cat "$tmp/payload/receiver-result")" == "2 0" ]]
+residual=(/sys/fs/cgroup/gavel-agent-* /sys/fs/bpf/gavel-agents/gavel-agent-* /run/gavel-guarded-lifecycle/*.recovery.json)
+(( ${#residual[@]} == 0 ))
+echo "SYSTEMD PROOF: direct supervisor SIGTERM drained live parent and descendant; two allowed connections, zero denied receiver connections; clean service exit and no residual pins"

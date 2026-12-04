@@ -266,10 +266,12 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	go func() { waited <- cmd.Wait() }()
 	var waitErr, policyErr error
 	childExited := false
+	stopRequested := false
 	select {
 	case waitErr = <-waited:
 		childExited = true
 	case <-stops:
+		stopRequested = true
 		log.Print("protected workload shutdown requested")
 	case policyErr = <-watchdog:
 		if policyErr == nil { policyErr = fmt.Errorf("remote policy watchdog stopped unexpectedly") }
@@ -288,7 +290,7 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	terminated = true
 	if !childExited { waitErr = <-waited }
 	if policyErr != nil { return fmt.Errorf("SECURITY BLOCKER: active guarded policy authorization lost: %w", policyErr) }
-	if waitErr != nil {
+	if waitErr != nil && !stopRequested {
 		return fmt.Errorf("protected workload exited with error: %w", waitErr)
 	}
 	return nil

@@ -10,7 +10,11 @@ User=root
 Environment=GAVEL_CGROUP_PATH=/sys/fs/cgroup
 Environment=GAVEL_REQUIRE_BOOT_INIT=1
 EnvironmentFile=/etc/gavel/guarded-workload.env
-ExecStart=/bin/bash -o pipefail -c "/usr/bin/env GAVEL_REQUIRE_BOOT_INIT=1 /usr/local/bin/gavel-enforcer run /opt/gavel/workload 2>&1 | /usr/bin/systemd-cat --identifier=gavel-guarded-workload"
+ExecStart=/bin/bash -c "exec /usr/bin/env GAVEL_REQUIRE_BOOT_INIT=1 /usr/local/bin/gavel-enforcer run /opt/gavel/workload > >(/usr/bin/systemd-cat --identifier=gavel-guarded-workload) 2>&1"
+# SIGTERM goes to the enforcer, not to the logging subprocess. The guarded
+# workload is in its own cgroup and is drained by the enforcer before unpin.
+KillMode=mixed
+TimeoutStopSec=30s
 Restart=no
 
 [Install]
