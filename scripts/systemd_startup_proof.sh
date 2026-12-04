@@ -46,43 +46,6 @@ install -d -m 0700 -o 421347 -g 421347 "$tmp/payload"
 printf '%s\n' 'GAVEL_CGROUP_PATH=/sys/fs/cgroup' > "$tmp/recovery.env"
 printf '%s\n' 'GAVEL_CGROUP_PATH=/sys/fs/cgroup' 'GAVEL_AGENT_UID=421347' 'GAVEL_AGENT_GID=421347' 'GAVEL_MACHINE_KEY=' 'GAVEL_BLOCKED_IPS=127.0.0.2' > "$tmp/workload.env"
 chmod 0600 "$tmp/"*.env
-# Exercise the shipped unit dependency and command lines. Names, fixture
-# paths, and workload Type=oneshot are test-only substitutions to make
-# systemctl synchronously report the payload outcome.
-sed -e "s|/usr/local/bin/gavel-enforcer|$tmp/gavel-enforcer|g" \
-    -e "s|/etc/gavel/recovery.env|$tmp/recovery.env|g" \
-    "$root/deploy/systemd/gavel-guarded-boot.service" > "$unitdir/$boot"
-sed -e "s|gavel-guarded-boot.service|$boot|g" \
-    -e "s|/usr/local/bin/gavel-enforcer|$tmp/gavel-enforcer|g" \
-    -e "s|/etc/gavel/guarded-workload.env|$tmp/workload.env|g" \
-    -e "s|/opt/gavel/workload|/usr/bin/touch $tmp/payload/ran|g" \
-    -e 's/^Type=simple$/Type=oneshot/' \
-    "$root/deploy/systemd/gavel-guarded-workload.service.example" > "$unitdir/$work"
-systemd-analyze verify "$unitdir/$boot" "$unitdir/$work"
-systemctl daemon-reload
-mkdir "$fixture"
-made_fixture=1
-if systemctl start "$work"; then
-  echo "SECURITY FAILURE: workload start succeeded with unresolved boot state"; exit 1
-fi
-[[ ! -e "$tmp/payload/ran" && -d "$fixture" ]]
-[[ ! -e /run/gavel-guarded-lifecycle/boot-ready.json ]]
-[[ "$(systemctl show -p Result --value "$boot")" == exit-code ]]
-echo "SYSTEMD PROOF: failed required boot service prevented dependent payload; unknown cgroup preserved"
-rmdir "$fixture"
-made_fixture=0
-systemctl reset-failed "$boot" "$work" || true
-systemctl start "$work"
-[[ -f "$tmp/payload/ran" ]]
-[[ "$(stat -c %u "$tmp/payload/ran")" == 421347 ]]
-[[ "$(systemctl is-active "$boot")" == active ]]
-[[ -f /run/gavel-guarded-lifecycle/boot-ready.json ]]
-residual=(/sys/fs/cgroup/gavel-agent-* /sys/fs/bpf/gavel-agents/gavel-agent-* /run/gavel-guarded-lifecycle/*.recovery.json)
-(( ${#residual[@]} == 0 ))
-echo "SYSTEMD PROOF: successful required boot service admitted unprivileged guarded workload; no residual cgroup or pins"
-
-# Repeat using the shipped Type=simple unit and a real parent/descendant.
-# The controller and receiver run outside the guarded workload.
 cat > "$tmp/probe.py" <<'PY'
 import errno, os, pathlib, socket, subprocess, sys, time
 directory = pathlib.Path(sys.argv[1])
@@ -90,7 +53,8 @@ role = sys.argv[2]
 child = None
 if role == "parent":
     child = subprocess.Popen([sys.executable, __file__, str(directory), "child"])
-with socket.create_connection(("127.0.0.1", int(sys.argv[3]) if len(sys.argv) > 3 else int((directory / "port").read_text()))), timeout=2):
+port = int((directory / "port").read_text())
+with socket.create_connection(("127.0.0.1", port), timeout=2):
     pass
 try:
     with socket.create_connection(("127.0.0.2", int((directory / "denied-port").read_text())), timeout=2):
@@ -128,6 +92,45 @@ while time.monotonic() < deadline:
 (d / "receiver-result").write_text(f"{allowed} {denied}")
 PY
 chmod 0644 "$tmp/probe.py" "$tmp/receivers.py"
+# Validate both embedded Python fixtures before any service or workload starts.
+python3 -m py_compile "$tmp/probe.py" "$tmp/receivers.py"
+# Exercise the shipped unit dependency and command lines. Names, fixture
+# paths, and workload Type=oneshot are test-only substitutions to make
+# systemctl synchronously report the payload outcome.
+sed -e "s|/usr/local/bin/gavel-enforcer|$tmp/gavel-enforcer|g" \
+    -e "s|/etc/gavel/recovery.env|$tmp/recovery.env|g" \
+    "$root/deploy/systemd/gavel-guarded-boot.service" > "$unitdir/$boot"
+sed -e "s|gavel-guarded-boot.service|$boot|g" \
+    -e "s|/usr/local/bin/gavel-enforcer|$tmp/gavel-enforcer|g" \
+    -e "s|/etc/gavel/guarded-workload.env|$tmp/workload.env|g" \
+    -e "s|/opt/gavel/workload|/usr/bin/touch $tmp/payload/ran|g" \
+    -e 's/^Type=simple$/Type=oneshot/' \
+    "$root/deploy/systemd/gavel-guarded-workload.service.example" > "$unitdir/$work"
+systemd-analyze verify "$unitdir/$boot" "$unitdir/$work"
+systemctl daemon-reload
+mkdir "$fixture"
+made_fixture=1
+if systemctl start "$work"; then
+  echo "SECURITY FAILURE: workload start succeeded with unresolved boot state"; exit 1
+fi
+[[ ! -e "$tmp/payload/ran" && -d "$fixture" ]]
+[[ ! -e /run/gavel-guarded-lifecycle/boot-ready.json ]]
+[[ "$(systemctl show -p Result --value "$boot")" == exit-code ]]
+echo "SYSTEMD PROOF: failed required boot service prevented dependent payload; unknown cgroup preserved"
+rmdir "$fixture"
+made_fixture=0
+systemctl reset-failed "$boot" "$work" || true
+systemctl start "$work"
+[[ -f "$tmp/payload/ran" ]]
+[[ "$(stat -c %u "$tmp/payload/ran")" == 421347 ]]
+[[ "$(systemctl is-active "$boot")" == active ]]
+[[ -f /run/gavel-guarded-lifecycle/boot-ready.json ]]
+residual=(/sys/fs/cgroup/gavel-agent-* /sys/fs/bpf/gavel-agents/gavel-agent-* /run/gavel-guarded-lifecycle/*.recovery.json)
+(( ${#residual[@]} == 0 ))
+echo "SYSTEMD PROOF: successful required boot service admitted unprivileged guarded workload; no residual cgroup or pins"
+
+# Repeat using the shipped Type=simple unit and a real parent/descendant.
+# The controller and receiver run outside the guarded workload.
 python3 "$tmp/receivers.py" "$tmp/payload" &
 receiver_pid=$!
 for _ in {1..100}; do
