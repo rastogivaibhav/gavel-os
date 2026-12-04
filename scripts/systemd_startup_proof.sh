@@ -102,6 +102,16 @@ while time.monotonic() < deadline:
         conn.close()
         if s is a: allowed += 1
         else: denied += 1
+# Drain already queued connections before reporting the receiver counters.
+while True:
+    ready = select.select([a, b], [], [], 0)[0]
+    if not ready:
+        break
+    for s in ready:
+        conn, _ = s.accept()
+        conn.close()
+        if s is a: allowed += 1
+        else: denied += 1
 (d / "receiver-result").write_text(f"{allowed} {denied}")
 PY
 chmod 0644 "$tmp/probe.py" "$tmp/receivers.py"
@@ -197,15 +207,17 @@ residual=(/sys/fs/cgroup/gavel-agent-* /sys/fs/bpf/gavel-agents/gavel-agent-* /r
 (( ${#residual[@]} == 0 ))
 echo "SYSTEMD PROOF: direct supervisor SIGTERM drained live parent and descendant; two allowed connections, zero denied receiver connections; clean service exit and no residual pins"
 
-# Force a real systemd stop timeout. SIGSTOP is a trusted, test-only stand-in
-# for an unresponsive supervisor. Systemd must escalate to SIGKILL rather
-# than allow an unprotected survivor. The service timeout override is local
-# to this disposable fixture; the deployed unit retains its 30s timeout.
+# Force a real systemd stop timeout. Systemd sends SIGCONT after its initial
+# stop signal, so SIGSTOP alone cannot reliably simulate a hung supervisor.
+# A test-only KillSignal=SIGCONT deliberately leaves the running supervisor
+# unaffected; systemd must then escalate to SIGKILL. Production SIGTERM and
+# the 30s timeout remain unchanged; graceful SIGTERM is tested above.
 rm -f "$tmp/payload/"{parent.pid,child.pid,port,denied-port,receiver-stop,receiver-result,after-crash-gate,after-crash.pid}
-sed -i 's/^TimeoutStopSec=30s$/TimeoutStopSec=3s/' "$unitdir/$work"
+sed -i -e 's/^TimeoutStopSec=30s$/TimeoutStopSec=3s/' -e '/^KillMode=mixed$/a KillSignal=SIGCONT' "$unitdir/$work"
 systemd-analyze verify "$unitdir/$boot" "$unitdir/$work"
 systemctl daemon-reload
 [[ "$(systemctl show -p TimeoutStopUSec --value "$work")" == 3s ]]
+[[ "$(systemctl show -p KillSignal --value "$work")" == "$(kill -l CONT)" ]]
 python3 "$tmp/receivers.py" "$tmp/payload" &
 receiver_pid=$!
 for _ in {1..100}; do
@@ -234,12 +246,6 @@ done
 if GAVEL_CGROUP_PATH=/sys/fs/cgroup "$tmp/gavel-enforcer" recover "${forced_cg#/}"; then
   echo "SECURITY FAILURE: live supervisor recovery accepted"; exit 1
 fi
-kill -STOP "$mainpid"
-for _ in {1..100}; do
-  grep -q '^State:[[:space:]]*T' "/proc/$mainpid/status" && break
-  sleep .05
-done
-grep -q '^State:[[:space:]]*T' "/proc/$mainpid/status"
 # systemctl's own exit status differs by version; the service's recorded
 # timeout result and SIGKILL status are the mandatory proof.
 systemctl stop "$work" || true
