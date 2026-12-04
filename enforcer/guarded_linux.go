@@ -29,7 +29,12 @@ func runGuardedAgent(argv []string) error {
 	return runGuardedAgentWithApproval(argv, "")
 }
 
-func runGuardedAgentWithApproval(argv []string, approval string) (resultErr error) {
+func runGuardedAgentWithApproval(argv []string, approval string) error {
+	return runGuardedAgentWithPinCheckpoint(argv, approval, nil)
+}
+
+// checkpoint is an internal test observer, never supplied by the CLI or environment.
+func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint func(string) error) (resultErr error) {
 	if len(argv) == 0 || argv[0] == "" {
 		return fmt.Errorf("usage: gavel-enforcer run <absolute-executable> [args...]")
 	}
@@ -150,7 +155,7 @@ func runGuardedAgentWithApproval(argv []string, approval string) (resultErr erro
 	if err := validateGuardedCgroup(cg); err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: untrusted protected cgroup: %w", err)
 	}
-	pin, err := attachPinnedGuardedEnforcer(cg, config)
+	pin, err := attachPinnedGuardedEnforcerWithCheckpoint(cg, config, checkpoint)
 	if err != nil {
 		// If rollback failed, retain the empty cgroup for operator recovery.
 		// No workload has been launched.
