@@ -269,3 +269,25 @@ func TestRemotePreflightCannotFallBackWhenCredentialsDisappear(t *testing.T) {
 		t.Fatal("whitespace credential allowed local fallback")
 	}
 }
+
+func TestLinuxProtectionStateRequiresActualAttachment(t *testing.T) {
+	for _, tc := range []struct {
+		mode, reason string
+		attached bool
+		want string
+	}{
+		{"enforce", "ENFORCEMENT_READY", false, "preflight_ready_not_attached"},
+		{"enforce", "ENFORCEMENT_READY", true, "attached"},
+		{"audit_only", "OPERATOR_AUDIT_ONLY", false, "explicit_unprotected_audit"},
+		{"audit_only", "EBPF_ATTACH_FAILED", false, "blocked_not_attached"},
+		{"audit_only", "INSUFFICIENT_PRIVILEGES", false, "blocked_not_attached"},
+		{"audit_only", "CONTROL_PLANE_POLICY_UNAVAILABLE", false, "blocked_not_attached"},
+		{"audit_only", "EBPF_ATTACH_FAILED", true, "blocked_not_attached"},
+		{"unknown", "", true, "blocked_not_attached"},
+	} {
+		p := LinuxPreflightResult{RuntimeMode:tc.mode, ReasonCode:tc.reason, EnforcementAttached:tc.attached}
+		if got := linuxProtectionState(p); got != tc.want {
+			t.Errorf("mode=%s reason=%s attached=%v: got %q want %q",tc.mode,tc.reason,tc.attached,got,tc.want)
+		}
+	}
+}
