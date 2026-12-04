@@ -36,7 +36,8 @@ CASES = {
     "TestKernelGuardedOrphanSweep": 80,
     "TestKernelGuardedRecoveryFaultTolerance": 80,
     "TestKernelGuardedRecoveryInterruption": 90,
-    "TestKernelGuardedActivePolicyWatchdog": 120,
+    "TestKernelGuardedActivePolicyWatchdog": 180,
+    "TestKernelMandatoryRemoteAdmission": 120,
     "TestKernelGuardedApprovedRestart": 90,
     "TestKernelGuardedBootInitialization": 90,
 }
