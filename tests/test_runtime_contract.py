@@ -57,6 +57,7 @@ def test_valid_envelope_with_allowed_metadata():
 def test_all_allowed_keys_accepted():
     """Every key in ALLOWED_METADATA_KEYS must be accepted by the validator."""
     metadata = {k: "value" for k in ALLOWED_METADATA_KEYS}
+    metadata.update(protection_state="attached", runtime_mode="enforce", enforcement_attached=True, enforcement_capable=True)
     env = RuntimeEventEnvelope(**_base_envelope(metadata=metadata))
     assert len(env.metadata) == len(ALLOWED_METADATA_KEYS)
 
@@ -174,3 +175,31 @@ def test_heartbeat_request_rejects_extra_fields():
             component="linux-runtime",
             unexpected_field="bad",
         )
+
+@pytest.mark.parametrize("state,mode,attached,capable,verdict,reason", [
+    ("attached", "enforce", True, True, RuntimeVerdict.ALLOW, "ENFORCEMENT_READY"),
+    ("preflight_ready_not_attached", "enforce", False, True, RuntimeVerdict.INFO, "ENFORCEMENT_READY"),
+    ("explicit_unprotected_audit", "audit_only", False, False, RuntimeVerdict.AUDIT, "OPERATOR_AUDIT_ONLY"),
+    ("blocked_not_attached", "audit_only", False, True, RuntimeVerdict.DEGRADED, "EBPF_ATTACH_FAILED"),
+])
+def test_linux_protection_state_round_trip(state, mode, attached, capable, verdict, reason):
+    env = RuntimeEventEnvelope(**_base_envelope(verdict=verdict, reason_code=reason, metadata={
+        "protection_state": state, "runtime_mode": mode,
+        "enforcement_attached": attached, "enforcement_capable": capable,
+    }))
+    assert env.model_dump(mode="json")["metadata"]["protection_state"] == state
+
+
+@pytest.mark.parametrize("overrides,metadata", [
+    ({}, {"protection_state": "unknown"}),
+    ({}, {"protection_state": "attached", "runtime_mode": "enforce", "enforcement_attached": False}),
+    ({}, {"protection_state": "attached", "runtime_mode": "enforce", "enforcement_attached": True, "enforcement_capable": False}),
+    ({}, {"protection_state": "attached", "runtime_mode": "enforce", "enforcement_attached": "true", "enforcement_capable": True}),
+    ({"verdict": RuntimeVerdict.ALLOW}, {"protection_state": "preflight_ready_not_attached", "runtime_mode": "enforce", "enforcement_attached": False}),
+    ({}, {"protection_state": "explicit_unprotected_audit", "runtime_mode": "audit_only", "enforcement_attached": False}),
+    ({"runtime_os": RuntimeOS.WINDOWS}, {"protection_state": "attached", "runtime_mode": "enforce", "enforcement_attached": True, "enforcement_capable": True}),
+    ({"event_type": RuntimeEventType.NETWORK_VERDICT}, {"protection_state": "attached", "runtime_mode": "enforce", "enforcement_attached": True, "enforcement_capable": True}),
+])
+def test_linux_protection_state_rejects_contradictions(overrides, metadata):
+    with pytest.raises(ValidationError):
+        RuntimeEventEnvelope(**_base_envelope(**overrides, metadata=metadata))
