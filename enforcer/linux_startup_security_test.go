@@ -4,6 +4,9 @@ package main
 
 import (
 	"errors"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -206,5 +209,63 @@ func TestExplicitEmptyCgroupDoesNotDefaultToRoot(t *testing.T) {
 	path, ok := resolveLinuxCgroupPath()
 	if ok || path != "" {
 		t.Fatalf("explicit empty cgroup scope must fail, got %q %t", path, ok)
+	}
+}
+
+func TestMandatoryRemoteAuthority(t *testing.T) {
+	t.Setenv("GAVEL_POLICY_AUTHORITY", "remote-required")
+	t.Setenv("GAVEL_BLOCKED_IPS", "192.0.2.1")
+	t.Setenv("GAVEL_MONITORED_PIDS", "123")
+	p := readyLinuxPreflight()
+	p.PolicySource = linuxPolicySource("")
+	if p.PolicySource != "control_plane" { t.Fatal("remote authority lost") }
+	t.Setenv("GAVEL_MACHINE_KEY", "")
+	if _, _, err := resolveLinuxRuntimePolicy(p); err == nil { t.Fatal("missing key allowed local fallback") }
+	t.Setenv("GAVEL_MACHINE_KEY", "test-key")
+	for _, tc := range []struct{name, auth, status, reason, host, version, ip string; ok bool}{
+		{"valid","authenticated","online","POLICY_SYNC_READY",linuxHostID(),"v1","192.0.2.2",true},
+		{"denied","invalid_machine_key","online","POLICY_SYNC_READY",linuxHostID(),"v1","192.0.2.2",false},
+		{"offline","authenticated","offline","POLICY_SYNC_READY",linuxHostID(),"v1","192.0.2.2",false},
+		{"revoked","authenticated","online","NO_RUNTIME_POLICY",linuxHostID(),"v1","192.0.2.2",false},
+		{"wrong-host","authenticated","online","POLICY_SYNC_READY","wrong-host","v1","192.0.2.2",false},
+		{"missing-version","authenticated","online","POLICY_SYNC_READY",linuxHostID(),"","192.0.2.2",false},
+		{"invalid-ip","authenticated","online","POLICY_SYNC_READY",linuxHostID(),"v1","invalid",false},
+	} {
+		t.Run(tc.name,func(t *testing.T){
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+				_ = json.NewEncoder(w).Encode(RuntimePolicyResponse{HostID:tc.host,AuthStatus:tc.auth,ControlPlaneStatus:tc.status,ReasonCode:tc.reason,PolicyVersion:tc.version,BlockedIPv4:[]string{tc.ip},MonitoredPIDs:[]uint32{456}})
+			}))
+			defer s.Close()
+			t.Setenv("GAVEL_ENGINE_URL",s.URL)
+			cfg,_,err := resolveLinuxRuntimePolicy(p)
+			if (err == nil) != tc.ok { t.Fatalf("unexpected authorization result: %v",err) }
+			if tc.ok && (len(cfg.MonitoredPIDs)!=1 || cfg.MonitoredPIDs[0]!=456) { t.Fatal("local policy substituted") }
+		})
+	}
+	t.Setenv("GAVEL_ENGINE_URL","http://127.0.0.1:1")
+	if _,_,err := resolveLinuxRuntimePolicy(p); err == nil { t.Fatal("outage allowed fallback") }
+	t.Setenv("GAVEL_POLICY_AUTHORITY","typo")
+	if _,_,err := resolveLinuxRuntimePolicy(p); err == nil { t.Fatal("unknown authority accepted") }
+}
+
+func TestRemotePreflightCannotFallBackWhenCredentialsDisappear(t *testing.T) {
+	t.Setenv("GAVEL_POLICY_AUTHORITY", "")
+	t.Setenv("GAVEL_MACHINE_KEY", "")
+	t.Setenv("GAVEL_MONITORED_PIDS", "123")
+	t.Setenv("GAVEL_BLOCKED_IPS", "192.0.2.1")
+	p := readyLinuxPreflight()
+	p.PolicySource = "control_plane"
+	if _, _, err := resolveLinuxRuntimePolicy(p); err == nil {
+		t.Fatal("remote-selected preflight fell back to local policy")
+	}
+	p.PolicySource = "local_env"
+	cfg, status, err := resolveLinuxRuntimePolicy(p)
+	if err != nil || status != "offline" || !linuxPolicyConfigured(cfg) {
+		t.Fatalf("explicit local deployment regressed: status=%s err=%v", status, err)
+	}
+	t.Setenv("GAVEL_POLICY_AUTHORITY", "remote-required")
+	t.Setenv("GAVEL_MACHINE_KEY", "   ")
+	if _, _, err := resolveLinuxRuntimePolicy(p); err == nil {
+		t.Fatal("whitespace credential allowed local fallback")
 	}
 }

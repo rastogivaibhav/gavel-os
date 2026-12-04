@@ -45,7 +45,7 @@ type LinuxEnforcerConfig struct {
 }
 
 func linuxPolicySource(machineKey string) string {
-	if strings.TrimSpace(machineKey) != "" {
+	if os.Getenv("GAVEL_POLICY_AUTHORITY") == "remote-required" || strings.TrimSpace(machineKey) != "" {
 		return "control_plane"
 	}
 	return "local_env"

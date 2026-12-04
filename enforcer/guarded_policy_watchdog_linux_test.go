@@ -50,7 +50,7 @@ func TestActivePolicyPayload(t *testing.T) {
 func TestKernelGuardedActivePolicyWatchdog(t *testing.T) {
 	if os.Getenv("GAVEL_RUN_KERNEL_TESTS") != "1" { t.Skip("requires isolated privileged VM") }
 	if os.Geteuid() != 0 { t.Fatal("requires root") }
-	for _, mode := range []string{"outage", "changed", "revoked", "degraded"} {
+	for _, mode := range []string{"outage", "changed", "revoked", "degraded", "auth-revoked", "wrong-host", "missing-version"} {
 		t.Run(mode,func(t *testing.T){
 			dir, err := os.MkdirTemp("/tmp","gavel-watchdog-")
 			if err != nil { t.Fatal(err) }; defer os.RemoveAll(dir)
@@ -63,18 +63,22 @@ func TestKernelGuardedActivePolicyWatchdog(t *testing.T) {
 			var polls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
 				polls.Add(1)
-				p := RuntimePolicyResponse{ControlPlaneStatus:"online", BlockedIPv4:[]string{"127.0.0.2"}}
+				p := RuntimePolicyResponse{HostID:linuxHostID(), AuthStatus:"authenticated", ReasonCode:"POLICY_SYNC_READY", PolicyVersion:"v1", ControlPlaneStatus:"online", BlockedIPv4:[]string{"127.0.0.2"}}
 				if failed.Load() {
 					switch mode {
 					case "outage": w.WriteHeader(503); return
 					case "changed": p.BlockedIPv4=[]string{"127.0.0.3"}
 					case "revoked": p.BlockedIPv4=nil
 					case "degraded": p.ControlPlaneStatus="degraded"
+					case "auth-revoked": p.AuthStatus="invalid_machine_key"
+					case "wrong-host": p.HostID="wrong-host"
+					case "missing-version": p.PolicyVersion=""
 					}
 				}
 				_ = json.NewEncoder(w).Encode(p)
 			}))
 			defer server.Close()
+			t.Setenv("GAVEL_POLICY_AUTHORITY","remote-required")
 			t.Setenv("GAVEL_ENGINE_URL",server.URL)
 			t.Setenv("GAVEL_MACHINE_KEY","synthetic-watchdog-fixture")
 			t.Setenv("GAVEL_AGENT_UID","421345")
@@ -120,6 +124,49 @@ func TestKernelGuardedActivePolicyWatchdog(t *testing.T) {
 			c,err=denied.AcceptTCP();if c!=nil {c.Close();t.Fatal("denied receiver observed traffic")}
 			ne,ok:=err.(net.Error);if !ok||!ne.Timeout(){t.Fatalf("negative receiver: %v",err)}
 			t.Logf("KERNEL PROOF: active %s terminated guarded parent and descendant before pin cleanup; unchanged refresh and receiver controls passed",mode)
+		})
+	}
+}
+
+func TestKernelMandatoryRemoteAdmission(t *testing.T) {
+	if os.Getenv("GAVEL_RUN_KERNEL_TESTS") != "1" { t.Skip("requires isolated privileged VM") }
+	if os.Geteuid() != 0 { t.Fatal("requires root") }
+	dir, err := os.MkdirTemp("/tmp","gavel-remote-admission-")
+	if err != nil { t.Fatal(err) }
+	defer os.RemoveAll(dir)
+	if err := os.Chown(dir,421345,421345); err != nil { t.Fatal(err) }
+	marker := filepath.Join(dir,"executed")
+	t.Setenv("GAVEL_POLICY_AUTHORITY","remote-required")
+	t.Setenv("GAVEL_AGENT_UID","421345")
+	t.Setenv("GAVEL_AGENT_GID","421345")
+	t.Setenv("GAVEL_BLOCKED_IPS","127.0.0.2")
+	t.Setenv("GAVEL_MONITORED_PIDS","123")
+	for _, mode := range []string{"missing-key","outage","unauthenticated","wrong-host","missing-version","valid"} {
+		t.Run(mode,func(t *testing.T){
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+				p := RuntimePolicyResponse{HostID:linuxHostID(), AuthStatus:"authenticated", ReasonCode:"POLICY_SYNC_READY", PolicyVersion:"v1", ControlPlaneStatus:"online", BlockedIPv4:[]string{"127.0.0.2"}}
+				switch mode {
+				case "outage": w.WriteHeader(503); return
+				case "unauthenticated": p.AuthStatus="invalid_machine_key"
+				case "wrong-host": p.HostID="wrong-host"
+				case "missing-version": p.PolicyVersion=""
+				}
+				_ = json.NewEncoder(w).Encode(p)
+			}))
+			defer server.Close()
+			t.Setenv("GAVEL_ENGINE_URL",server.URL)
+			key := "synthetic-admission-fixture"
+			if mode=="missing-key" {key=""}
+			t.Setenv("GAVEL_MACHINE_KEY",key)
+			err := runGuardedAgent([]string{"/bin/sh","-c","printf executed > \"$1\"","sh",marker})
+			_, statErr := os.Stat(marker)
+			if mode=="valid" {
+				if err!=nil || statErr!=nil {t.Fatalf("positive admission failed: %v / %v",err,statErr)}
+				if err:=os.Remove(marker);err!=nil {t.Fatal(err)}
+			} else if err==nil || !os.IsNotExist(statErr) {
+				t.Fatalf("unauthorized workload admission: %v / %v",err,statErr)
+			}
+			t.Logf("KERNEL PROOF: mandatory remote admission %s verified",mode)
 		})
 	}
 }
