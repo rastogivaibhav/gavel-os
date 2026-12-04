@@ -22,6 +22,7 @@ ALLOWED_METADATA_KEYS = {
     "enforcement_capable",
     "enforcement_attached",
     "protection_state",
+    "protection_reason",
     # ── Performance / diagnostics ─────────────────────────────────────────────
     "latency_ms",
     "error_class",
@@ -146,33 +147,39 @@ class RuntimeEventEnvelope(BaseModel):
         # Older senders omit this additive field; absence is not attachment proof.
         if "protection_state" not in self.metadata:
             return self
-        state = self.metadata["protection_state"]
-        expected = {
-            "attached": ("enforce", True),
-            "preflight_ready_not_attached": ("enforce", False),
-            "explicit_unprotected_audit": ("audit_only", False),
-            "blocked_not_attached": ("audit_only", False),
-        }
-        if (
-            self.runtime_os != RuntimeOS.LINUX
-            or self.event_type != RuntimeEventType.COMPONENT_HEALTH
-        ):
+        _validate_linux_protection(
+            self.runtime_os,
+            self.metadata["protection_state"],
+            self.metadata.get("runtime_mode"),
+            self.metadata.get("enforcement_attached"),
+            self.metadata.get("enforcement_capable"),
+            self.metadata.get("protection_reason", self.reason_code),
+        )
+        if self.event_type != RuntimeEventType.COMPONENT_HEALTH:
             raise ValueError("protection_state is defined for Linux component health only")
-        if not isinstance(state, str) or state not in expected:
-            raise ValueError("invalid protection_state")
-        mode, attached = expected[state]
-        if (
-            self.metadata.get("runtime_mode") != mode
-            or self.metadata.get("enforcement_attached") is not attached
-        ):
-            raise ValueError("protection_state contradicts runtime_mode or enforcement_attached")
-        if attached and self.metadata.get("enforcement_capable") is not True:
-            raise ValueError("attached protection requires enforcement_capable")
-        if not attached and self.verdict == RuntimeVerdict.ALLOW:
+        if self.metadata["enforcement_attached"] is False and self.verdict == RuntimeVerdict.ALLOW:
             raise ValueError("unattached protection cannot report ALLOW component health")
-        if state == "explicit_unprotected_audit" and self.reason_code != "OPERATOR_AUDIT_ONLY":
-            raise ValueError("explicit audit requires operator audit reason")
         return self
+
+
+def _validate_linux_protection(runtime_os, state, mode, attached, capable, reason):
+    expected = {
+        "attached": ("enforce", True),
+        "preflight_ready_not_attached": ("enforce", False),
+        "explicit_unprotected_audit": ("audit_only", False),
+        "blocked_not_attached": ("audit_only", False),
+    }
+    if runtime_os != RuntimeOS.LINUX:
+        raise ValueError("protection_state is defined for Linux only")
+    if not isinstance(state, str) or state not in expected:
+        raise ValueError("invalid protection_state")
+    expected_mode, expected_attachment = expected[state]
+    if mode != expected_mode or attached is not expected_attachment:
+        raise ValueError("protection_state contradicts runtime_mode or enforcement_attached")
+    if attached and capable is not True:
+        raise ValueError("attached protection requires enforcement_capable")
+    if state == "explicit_unprotected_audit" and reason != "OPERATOR_AUDIT_ONLY":
+        raise ValueError("explicit audit requires operator audit reason")
 
 
 class MachineValidateRequest(MachineRuntimeState):
@@ -190,11 +197,33 @@ class MachineAgentDetectionRequest(MachineRuntimeState):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-class MachineHeartbeatRequest(MachineRuntimeState):
+class MachineHeartbeatState(MachineRuntimeState):
+    # Additive fields: legacy clients report no attachment evidence.
+    protection_state: str | None = None
+    enforcement_attached: bool | None = Field(default=None, strict=True)
+    protection_reason: str | None = None
+
+    @model_validator(mode="after")
+    def validate_protection(self):
+        values = (self.protection_state, self.enforcement_attached, self.protection_reason)
+        if all(value is None for value in values):
+            return self
+        if any(value is None for value in values):
+            raise ValueError("heartbeat protection fields must be supplied together")
+        if not self.protection_reason or not self.protection_reason.strip():
+            raise ValueError("heartbeat protection_reason must be nonempty")
+        _validate_linux_protection(
+            self.runtime_os, self.protection_state, self.runtime_mode,
+            self.enforcement_attached, self.enforcement_capable, self.protection_reason,
+        )
+        return self
+
+
+class MachineHeartbeatRequest(MachineHeartbeatState):
     component: str = "host-runtime"
 
 
-class MachineHeartbeatResponse(MachineRuntimeState):
+class MachineHeartbeatResponse(MachineHeartbeatState):
     reason_code: str
 
 
