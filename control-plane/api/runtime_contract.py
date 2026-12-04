@@ -153,12 +153,18 @@ class RuntimeEventEnvelope(BaseModel):
             "explicit_unprotected_audit": ("audit_only", False),
             "blocked_not_attached": ("audit_only", False),
         }
-        if self.runtime_os != RuntimeOS.LINUX or self.event_type != RuntimeEventType.COMPONENT_HEALTH:
+        if (
+            self.runtime_os != RuntimeOS.LINUX
+            or self.event_type != RuntimeEventType.COMPONENT_HEALTH
+        ):
             raise ValueError("protection_state is defined for Linux component health only")
         if not isinstance(state, str) or state not in expected:
             raise ValueError("invalid protection_state")
         mode, attached = expected[state]
-        if self.metadata.get("runtime_mode") != mode or self.metadata.get("enforcement_attached") is not attached:
+        if (
+            self.metadata.get("runtime_mode") != mode
+            or self.metadata.get("enforcement_attached") is not attached
+        ):
             raise ValueError("protection_state contradicts runtime_mode or enforcement_attached")
         if attached and self.metadata.get("enforcement_capable") is not True:
             raise ValueError("attached protection requires enforcement_capable")
