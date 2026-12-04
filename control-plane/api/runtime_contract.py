@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 MACHINE_KEY_HEADER = "x-gavel-machine-key"
 HOST_ID_HEADER = "x-gavel-host-id"
@@ -21,6 +21,7 @@ ALLOWED_METADATA_KEYS = {
     "runtime_mode",
     "enforcement_capable",
     "enforcement_attached",
+    "protection_state",
     # ── Performance / diagnostics ─────────────────────────────────────────────
     "latency_ms",
     "error_class",
@@ -139,6 +140,33 @@ class RuntimeEventEnvelope(BaseModel):
             if key not in ALLOWED_METADATA_KEYS:
                 raise ValueError(f"metadata key '{key}' is not part of the runtime contract")
         return value
+
+    @model_validator(mode="after")
+    def validate_linux_protection_state(self):
+        # Older senders omit this additive field; absence is not attachment proof.
+        if "protection_state" not in self.metadata:
+            return self
+        state = self.metadata["protection_state"]
+        expected = {
+            "attached": ("enforce", True),
+            "preflight_ready_not_attached": ("enforce", False),
+            "explicit_unprotected_audit": ("audit_only", False),
+            "blocked_not_attached": ("audit_only", False),
+        }
+        if self.runtime_os != RuntimeOS.LINUX or self.event_type != RuntimeEventType.COMPONENT_HEALTH:
+            raise ValueError("protection_state is defined for Linux component health only")
+        if not isinstance(state, str) or state not in expected:
+            raise ValueError("invalid protection_state")
+        mode, attached = expected[state]
+        if self.metadata.get("runtime_mode") != mode or self.metadata.get("enforcement_attached") is not attached:
+            raise ValueError("protection_state contradicts runtime_mode or enforcement_attached")
+        if attached and self.metadata.get("enforcement_capable") is not True:
+            raise ValueError("attached protection requires enforcement_capable")
+        if not attached and self.verdict == RuntimeVerdict.ALLOW:
+            raise ValueError("unattached protection cannot report ALLOW component health")
+        if state == "explicit_unprotected_audit" and self.reason_code != "OPERATOR_AUDIT_ONLY":
+            raise ValueError("explicit audit requires operator audit reason")
+        return self
 
 
 class MachineValidateRequest(MachineRuntimeState):
