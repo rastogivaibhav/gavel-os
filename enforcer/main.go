@@ -27,6 +27,7 @@ type LinuxPreflightResult struct {
 	RuntimeOS          string `json:"runtime_os"`
 	RuntimeArch        string `json:"runtime_arch"`
 	RuntimeMode        string `json:"runtime_mode"`
+	ProtectionState    string `json:"protection_state"`
 	EnforcementCapable bool   `json:"enforcement_capable"`
 	EnforcementAttached bool  `json:"enforcement_attached"`
 	ReasonCode         string `json:"reason_code"`
@@ -124,8 +125,8 @@ func main() {
 		preflight = linuxStartupFailure(preflight, "OPERATOR_AUDIT_ONLY")
 	}
 	log.Printf(
-		"Gavel Shield (linux) starting on %s/%s mode=%s reason=%s detail=%s",
-		preflight.RuntimeOS, preflight.RuntimeArch, preflight.RuntimeMode,
+		"Gavel Shield (linux) preflight on %s/%s mode=%s protection_state=%s reason=%s detail=%s",
+		preflight.RuntimeOS, preflight.RuntimeArch, preflight.RuntimeMode, linuxProtectionState(preflight),
 		preflight.ReasonCode, preflight.ReasonDescription,
 	)
 
@@ -147,7 +148,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("SECURITY BLOCKER: GavelOS kernel enforcement not active (%s): %v. Refuse to start protected agents; stopping enforcer with nonzero status.", active.ReasonCode, err)
 	}
-	log.Printf("Gavel Shield kernel enforcement attached at %s", active.CgroupPath)
+	log.Printf("Gavel Shield kernel enforcement attached at %s protection_state=%s", active.CgroupPath, linuxProtectionState(active))
 	startLinuxRuntime(active, cleanup)
 }
 
@@ -392,7 +393,20 @@ func linuxAuthStatus() string {
 	return "authenticated"
 }
 
+// RuntimeMode remains the compatibility mode; protection_state distinguishes
+// a candidate from an actual successful attachment. This is a local runtime
+// snapshot, not continuous attestation or proof of universal workload coverage.
+func linuxProtectionState(result LinuxPreflightResult) string {
+	if result.RuntimeMode == "enforce" {
+		if result.EnforcementAttached { return "attached" }
+		return "preflight_ready_not_attached"
+	}
+	if result.RuntimeMode == "audit_only" && result.ReasonCode == "OPERATOR_AUDIT_ONLY" { return "explicit_unprotected_audit" }
+	return "blocked_not_attached"
+}
+
 func printPreflight(result LinuxPreflightResult) {
+	result.ProtectionState = linuxProtectionState(result)
 	payload, err := json.MarshalIndent(result, "", "  ")
 	if err != nil {
 		log.Printf("failed to encode preflight output: %v", err)
@@ -443,7 +457,7 @@ func reportLinuxComponentHealth(preflight LinuxPreflightResult) {
 	}
 
 	verdict := "ALLOW"
-	if preflight.RuntimeMode != "enforce" {
+	if linuxProtectionState(preflight) != "attached" {
 		verdict = "AUDIT"
 	}
 
@@ -460,6 +474,7 @@ func reportLinuxComponentHealth(preflight LinuxPreflightResult) {
 		Metadata: map[string]interface{}{
 			"component":            "linux-runtime",
 			"runtime_mode":         preflight.RuntimeMode,
+			"protection_state":     linuxProtectionState(preflight),
 			"enforcement_capable":  preflight.EnforcementCapable,
 			"enforcement_attached": preflight.EnforcementAttached,
 			"reason_description":   preflight.ReasonDescription,
