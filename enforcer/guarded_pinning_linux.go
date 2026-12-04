@@ -71,6 +71,10 @@ var guardedNetworkPinSuffixes = []string{"", "_v6", "_udp4", "_udp6"}
 // Attach and pin every required hook before an untrusted task is launched.
 // Never fall back to audit-only or a partial set of hooks.
 func attachPinnedGuardedEnforcer(cgroup string, config LinuxEnforcerConfig) (string, error) {
+	return attachPinnedGuardedEnforcerWithCheckpoint(cgroup, config, nil)
+}
+
+func attachPinnedGuardedEnforcerWithCheckpoint(cgroup string, config LinuxEnforcerConfig, checkpoint func(string) error) (string, error) {
 	if !config.ProtectAll || !linuxPolicyConfigured(config) {
 		return "", fmt.Errorf("SECURITY BLOCKER: pinned attachment requires a nonempty protect-all policy")
 	}
@@ -121,6 +125,11 @@ func attachPinnedGuardedEnforcer(cgroup string, config LinuxEnforcerConfig) (str
 			return "", rollback(fmt.Errorf("SECURITY BLOCKER: pinnable %s BPF link required: %w", hook.name, err))
 		}
 		pinned = append(pinned, l)
+		if checkpoint != nil {
+			if err := checkpoint(base + hook.pinSuffix); err != nil {
+				return "", rollback(fmt.Errorf("pin checkpoint: %w", err))
+			}
+		}
 	}
 	return base, nil
 }
