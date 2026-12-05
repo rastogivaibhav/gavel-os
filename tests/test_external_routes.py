@@ -8,6 +8,7 @@ are mocked so no infrastructure is required.
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
@@ -50,7 +51,14 @@ def _bearer_headers() -> dict:
 async def client(monkeypatch):
     monkeypatch.setenv("GAVEL_MACHINE_KEY", "test-machine-key-32-bytes-xxxxxxx")
     app = _make_app()
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+    # SlowAPI's limiter is a module singleton: each test represents an
+    # independent synthetic enforcer, not repeated requests from one host.
+    # Keep the actual production rate limiter enabled.
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={"X-Gavel-Host-Id": f"test-{uuid4().hex}"},
+    ) as c:
         yield c
 
 
