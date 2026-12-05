@@ -8,6 +8,7 @@ are mocked so no infrastructure is required.
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
@@ -50,7 +51,14 @@ def _bearer_headers() -> dict:
 async def client(monkeypatch):
     monkeypatch.setenv("GAVEL_MACHINE_KEY", "test-machine-key-32-bytes-xxxxxxx")
     app = _make_app()
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+    # SlowAPI's limiter is a module singleton: each test represents an
+    # independent synthetic enforcer, not repeated requests from one host.
+    # Keep the actual production rate limiter enabled.
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={"X-Gavel-Host-Id": f"test-{uuid4().hex}"},
+    ) as c:
         yield c
 
 
@@ -257,3 +265,66 @@ async def test_validate_action_deny(client):
         )
     assert resp.status_code == 200
     assert resp.json()["is_allowed"] is False
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state,mode,attached,reason", [
+    ("attached", "enforce", True, "ENFORCEMENT_READY"),
+    ("preflight_ready_not_attached", "enforce", False, "ENFORCEMENT_READY"),
+    ("explicit_unprotected_audit", "audit_only", False, "OPERATOR_AUDIT_ONLY"),
+    ("blocked_not_attached", "audit_only", False, "EBPF_ATTACH_FAILED"),
+])
+async def test_heartbeat_protection_evidence_preserved(client, state, mode, attached, reason):
+    protection = {
+        "protection_state": state,
+        "enforcement_attached": attached,
+        "protection_reason": reason,
+    }
+    with patch("api.routes.external.telemetry_manager.broadcast", new_callable=AsyncMock) as broadcast:
+        resp = await client.post(
+            "/external/heartbeat",
+            headers=_machine_headers(),
+            json={
+                "host_id": "host-1",
+                "runtime_os": "linux",
+                "runtime_arch": "amd64",
+                "runtime_mode": mode,
+                "enforcement_capable": True,
+                "component": "linux-runtime",
+                **protection,
+            },
+        )
+    assert resp.status_code == 200, resp.text
+    for key, value in protection.items():
+        assert resp.json()[key] == value
+    broadcast.assert_awaited_once()
+    event = broadcast.await_args.args[0]["payload"]
+    for key, value in protection.items():
+        assert event["metadata"][key] == value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("protection", [
+    {"protection_state": "attached"},
+    {"protection_state": "attached", "enforcement_attached": False,
+     "protection_reason": "ENFORCEMENT_READY"},
+    {"protection_state": "attached", "enforcement_attached": "true",
+     "protection_reason": "ENFORCEMENT_READY"},
+    {"protection_state": "unknown", "enforcement_attached": False,
+     "protection_reason": "ENFORCEMENT_READY"},
+])
+async def test_heartbeat_rejects_invalid_protection_claim(client, protection):
+    with patch("api.routes.external.telemetry_manager.broadcast", new_callable=AsyncMock) as broadcast:
+        resp = await client.post(
+            "/external/heartbeat",
+            headers=_machine_headers(),
+            json={
+                "host_id": "host-1",
+                "runtime_os": "linux",
+                "runtime_arch": "amd64",
+                "runtime_mode": "enforce",
+                "enforcement_capable": True,
+                **protection,
+            },
+        )
+    assert resp.status_code == 422
+    broadcast.assert_not_awaited()

@@ -246,6 +246,13 @@ async def detect_agent(request: Request, payload: MachineAgentDetectionRequest):
 async def runtime_heartbeat(request: Request, payload: MachineHeartbeatRequest):
     require_machine_auth(request)
     control_plane_status = _control_plane_status(request)
+    protection = {}
+    if payload.protection_state is not None:
+        protection = {
+            "protection_state": payload.protection_state,
+            "enforcement_attached": payload.enforcement_attached,
+            "protection_reason": payload.protection_reason,
+        }
     await _broadcast_runtime_event(
         RuntimeEventEnvelope(
             event_type=RuntimeEventType.COMPONENT_HEALTH,
@@ -264,6 +271,7 @@ async def runtime_heartbeat(request: Request, payload: MachineHeartbeatRequest):
                 "status": control_plane_status,
                 "runtime_mode": payload.runtime_mode.value,
                 "enforcement_capable": payload.enforcement_capable,
+                **protection,
             },
         )
     )
@@ -273,6 +281,7 @@ async def runtime_heartbeat(request: Request, payload: MachineHeartbeatRequest):
         runtime_arch=payload.runtime_arch,
         runtime_mode=payload.runtime_mode,
         enforcement_capable=payload.enforcement_capable,
+        **protection,
         auth_status="authenticated",
         control_plane_status=control_plane_status,
         reason_code="HEARTBEAT_OK"

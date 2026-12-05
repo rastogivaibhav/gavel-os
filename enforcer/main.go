@@ -55,6 +55,9 @@ type LinuxHeartbeatRequest struct {
 	RuntimeArch        string `json:"runtime_arch"`
 	RuntimeMode        string `json:"runtime_mode"`
 	EnforcementCapable bool   `json:"enforcement_capable"`
+	EnforcementAttached bool `json:"enforcement_attached"`
+	ProtectionState string `json:"protection_state"`
+	ProtectionReason string `json:"protection_reason"`
 	AuthStatus         string `json:"auth_status,omitempty"`
 	ControlPlaneStatus string `json:"control_plane_status,omitempty"`
 	Component          string `json:"component"`
@@ -441,6 +444,9 @@ func sendLinuxHeartbeat(preflight LinuxPreflightResult, controlPlaneStatus strin
 		RuntimeArch:        preflight.RuntimeArch,
 		RuntimeMode:        preflight.RuntimeMode,
 		EnforcementCapable: preflight.EnforcementCapable,
+		EnforcementAttached: preflight.EnforcementAttached,
+		ProtectionState: linuxProtectionState(preflight),
+		ProtectionReason: preflight.ReasonCode,
 		AuthStatus:         preflight.AuthStatus,
 		ControlPlaneStatus: controlPlaneStatus,
 		Component:          "linux-runtime",
