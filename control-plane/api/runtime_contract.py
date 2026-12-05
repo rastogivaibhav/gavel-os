@@ -213,8 +213,12 @@ class MachineHeartbeatState(MachineRuntimeState):
         if not self.protection_reason or not self.protection_reason.strip():
             raise ValueError("heartbeat protection_reason must be nonempty")
         _validate_linux_protection(
-            self.runtime_os, self.protection_state, self.runtime_mode,
-            self.enforcement_attached, self.enforcement_capable, self.protection_reason,
+            self.runtime_os,
+            self.protection_state,
+            self.runtime_mode,
+            self.enforcement_attached,
+            self.enforcement_capable,
+            self.protection_reason,
         )
         return self
 
