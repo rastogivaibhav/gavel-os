@@ -7,11 +7,12 @@ import os
 import queue
 from dataclasses import dataclass, field
 
-from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 
 from api.control_plane import require_machine_auth
 from api.middleware.rate_limit import LIMIT_TELEMETRY, limiter
+from api.protection_snapshot import protection_snapshots
 from api.runtime_contract import RuntimeEventEnvelope
 
 router = APIRouter()
@@ -156,4 +157,16 @@ async def push_telemetry_event(request: Request, event: RuntimeEventEnvelope):
             "subscribers": len(manager.active_connections),
             "event_type": event.event_type.value,
         }
+    )
+
+
+@router.get("/internal/protection/snapshot", tags=["Telemetry"])
+async def read_protection_snapshot(request: Request):
+    # Fleet-level data is operator-only: ordinary bearer users and machine
+    # credentials must not gain cross-host visibility through this endpoint.
+    if request.scope.get("state", {}).get("gavel_auth_mode") != "api_key":
+        raise HTTPException(status_code=403, detail="Operator API key required")
+    return JSONResponse(
+        protection_snapshots(request.app).snapshot(),
+        headers={"Cache-Control": "no-store"},
     )
