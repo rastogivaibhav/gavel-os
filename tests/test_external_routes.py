@@ -273,13 +273,19 @@ async def test_validate_action_deny(client):
     ("explicit_unprotected_audit", "audit_only", False, "OPERATOR_AUDIT_ONLY"),
     ("blocked_not_attached", "audit_only", False, "EBPF_ATTACH_FAILED"),
 ])
-async def test_heartbeat_protection_evidence_preserved(client, state, mode, attached, reason):
+@pytest.mark.parametrize("opa_available", [True, False])
+async def test_heartbeat_protection_evidence_preserved(client, state, mode, attached, reason, opa_available):
     protection = {
         "protection_state": state,
         "enforcement_attached": attached,
         "protection_reason": reason,
     }
-    with patch("api.routes.external.telemetry_manager.broadcast", new_callable=AsyncMock) as broadcast:
+    # The heartbeat contract must preserve evidence even when OPA is down.
+    # Mock only the external health probe, not the route or its validation.
+    with (
+        patch("api.routes.query.opa_engine.is_available", return_value=opa_available),
+        patch("api.routes.external.telemetry_manager.broadcast", new_callable=AsyncMock) as broadcast,
+    ):
         resp = await client.post(
             "/external/heartbeat",
             headers=_machine_headers(),
@@ -296,8 +302,12 @@ async def test_heartbeat_protection_evidence_preserved(client, state, mode, atta
     assert resp.status_code == 200, resp.text
     for key, value in protection.items():
         assert resp.json()[key] == value
+    expected_status = "online" if opa_available else "degraded"
+    assert resp.json()["control_plane_status"] == expected_status
     broadcast.assert_awaited_once()
     event = broadcast.await_args.args[0]["payload"]
+    assert event["metadata"]["status"] == expected_status
+    assert event["verdict"] == ("INFO" if opa_available else "DEGRADED")
     for key, value in protection.items():
         assert event["metadata"][key] == value
 
