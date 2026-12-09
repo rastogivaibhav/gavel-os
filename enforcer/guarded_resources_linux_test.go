@@ -73,6 +73,7 @@ func TestGuardedResourcePayload(t *testing.T) {
 		defer func(){for _,c:=range children{_ = c.Process.Kill();_ = c.Wait()}}()
 		for i:=0;i<16;i++{
 			c:=exec.Command("/usr/bin/sleep","4")
+			c.Stdin,c.Stdout,c.Stderr=os.Stdin,os.Stdout,os.Stderr
 			err:=c.Start()
 			if err!=nil{
 				if !errors.Is(err,syscall.EAGAIN){t.Fatalf("unexpected process error: %v",err)}
