@@ -113,7 +113,11 @@ func TestKernelGuardedStrictHostProfile(t *testing.T) {
 	if os.Geteuid() != 0 { t.Fatal("requires root") }
 	root,err := os.MkdirTemp("/mnt","gavel-strict-host-")
 	if err != nil { t.Fatal(err) }
-	t.Cleanup(func(){_ = os.RemoveAll(root)})
+	t.Cleanup(func(){
+		_ = os.Remove(filepath.Join(root,"storage"))
+		_ = os.RemoveAll(filepath.Join(root,"private"))
+		if err:=os.Remove(root);err!=nil{t.Errorf("fixture cleanup: %v",err)}
+	})
 	if err := os.Chmod(root,0755); err != nil { t.Fatal(err) }
 	for _, name := range []string{"private","storage"} {
 		if err := os.Mkdir(filepath.Join(root,name),0755); err != nil { t.Fatal(err) }
