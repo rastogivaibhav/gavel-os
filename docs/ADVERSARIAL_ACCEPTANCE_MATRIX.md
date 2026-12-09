@@ -162,3 +162,7 @@ T02/T05–T07/T13: explicit strict profile requires effective isolated filesyste
 ## P0 per-workload resource consumption (IMPLEMENTED_UNVERIFIED)
 
 Strict host profile requires finite cgroup v2 CPU, memory (no swap, group OOM), and task budgets. New mandatory TestKernelGuardedResourceBudgets (30th case) tests real bounded CPU throttling, bounded excess-task rejection, memory group OOM and no-payload failure paths. See P0_RESOURCE_ISOLATION_GOAL.md for policy parameters, aggregate capacity and scope limitations. Await CI; no host-wide exhaustion or disk protection claim.
+
+## P0 bounded storage (IMPLEMENTED_UNVERIFIED)
+
+TestKernelGuardedStorageBudget adds a 31st mandatory assertion for strict ephemeral tmpfs byte/inode ceilings and write confinement, shared by parent/descendants. Exact verified mount and policy required before spawn. Persistent quota, output sinks, indirect writes, I/O and aggregate limits remain open. See P0_RESOURCE_ISOLATION_GOAL.md. No pass claim until CI.
