@@ -35,6 +35,8 @@ type guardedPolicySnapshot struct {
 	Proxy LinuxProxyConfig
 	LandlockArgs []string
 	SeccompSHA256 string
+	Environment []string `json:",omitempty"`
+	WorkingDirectory string `json:",omitempty"`
 }
 
 func guardedPolicyDigest(config LinuxEnforcerConfig, uid,gid uint32, source string, fsArgs []string, filter *os.File)(string,error){
@@ -60,9 +62,13 @@ func guardedPolicyDigest(config LinuxEnforcerConfig, uid,gid uint32, source stri
 	slices.Sort(tcp)
 	tcp=slices.Compact(tcp)
 	snapshot:=guardedPolicySnapshot{
-		Schema:guardedPolicySchema,Arch:runtime.GOARCH,Source:source,UID:uid,GID:gid,
+		Schema:guardedLaunchSchema(),Arch:runtime.GOARCH,Source:source,UID:uid,GID:gid,
 		ProtectAll:config.ProtectAll,TCPOnly:config.TCPOnly,BlockedIPv4:ip4,BlockedIPv6:ip6,AllowedTCP:tcp,
 		Proxy:config.Proxy,LandlockArgs:append([]string{},fsArgs...),SeccompSHA256:hex.EncodeToString(hash.Sum(nil)),
+	}
+	if snapshot.Schema == guardedStrictPolicySchema {
+		snapshot.Environment = strictGuardedEnvironment()
+		snapshot.WorkingDirectory = "/"
 	}
 	raw,err:=json.Marshal(snapshot);if err!=nil{return "",err}
 	sum:=sha256.Sum256(raw)
