@@ -9,6 +9,10 @@ from typing import Any
 logger = logging.getLogger("sentinel.circuit_breaker")
 
 
+class CircuitOpenError(RuntimeError):
+    """An open circuit refused a request without contacting the service."""
+
+
 class CircuitState(str, Enum):
     """Circuit breaker states."""
 
@@ -53,7 +57,7 @@ class CircuitBreaker:
                 self.state = CircuitState.HALF_OPEN
                 logger.info(f"Circuit breaker {self.name} entering HALF_OPEN state")
             else:
-                raise Exception(f"Circuit breaker {self.name} is OPEN")
+                raise CircuitOpenError(f"Circuit breaker {self.name} is OPEN")
 
         try:
             result = func(*args, **kwargs)
