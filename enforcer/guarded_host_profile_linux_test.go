@@ -25,6 +25,7 @@ func TestGuardedHostProfileValidation(t *testing.T) {
 	t.Setenv(guardedCPUBudgetEnv, "500")
 	t.Setenv(guardedMemoryBudgetEnv, "134217728")
 	t.Setenv(guardedPidsBudgetEnv, "64")
+	setStorageFixtureEnv(t,"/mnt/gavel-unit-storage")
 	if strict, err := guardedHostProfile(); err != nil || !strict {
 		t.Fatalf("valid strict composition: %v %v", strict, err)
 	}
@@ -58,7 +59,7 @@ func TestGuardedHostProfileValidation(t *testing.T) {
 	if err != nil { t.Fatal(err) }
 	if guardedLaunchSchema() != guardedStrictPolicySchema { t.Fatal("strict schema missing") }
 	if err := os.Unsetenv(guardedHostProfileEnv); err != nil { t.Fatal(err) }
-	for _,key := range []string{guardedCPUBudgetEnv,guardedMemoryBudgetEnv,guardedPidsBudgetEnv} {
+	for _,key := range []string{guardedCPUBudgetEnv,guardedMemoryBudgetEnv,guardedPidsBudgetEnv,guardedStorageRootEnv,guardedStorageBytesEnv,guardedStorageInodesEnv} {
 		if err := os.Unsetenv(key); err != nil { t.Fatal(err) }
 	}
 	legacy, err := guardedPolicyDigest(config, 42, 42, "local_env", nil, f)
@@ -99,7 +100,7 @@ func TestGuardedHostProfilePayload(t *testing.T) {
 		if conn != nil { conn.Close(); t.Fatal("prohibited connection succeeded") }
 		if !errors.Is(err,syscall.EPERM) && !errors.Is(err,syscall.EACCES) { t.Fatalf("expected kernel denial: %v",err) }
 	}
-	if err := os.WriteFile(filepath.Join(root,"work",mode),[]byte("ran"),0600); err != nil { t.Fatal(err) }
+	if err := os.WriteFile(filepath.Join(root,"storage","work",mode),[]byte("ran"),0600); err != nil { t.Fatal(err) }
 	if mode == "parent" {
 		cmd := exec.Command(binary,"-test.run=^TestGuardedHostProfilePayload$","-test.v","--","gavel-strict-probe","child",root,allow,deny,binary)
 		cmd.Stdin,cmd.Stdout,cmd.Stderr = os.Stdin,os.Stdout,os.Stderr
@@ -110,14 +111,14 @@ func TestGuardedHostProfilePayload(t *testing.T) {
 func TestKernelGuardedStrictHostProfile(t *testing.T) {
 	if os.Getenv("GAVEL_RUN_KERNEL_TESTS") != "1" { t.Skip("requires authorized isolated VM") }
 	if os.Geteuid() != 0 { t.Fatal("requires root") }
-	root,err := os.MkdirTemp("/tmp","gavel-strict-host-")
+	root,err := os.MkdirTemp("/mnt","gavel-strict-host-")
 	if err != nil { t.Fatal(err) }
-	defer os.RemoveAll(root)
+	t.Cleanup(func(){_ = os.RemoveAll(root)})
 	if err := os.Chmod(root,0755); err != nil { t.Fatal(err) }
-	for _, name := range []string{"private","work"} {
+	for _, name := range []string{"private","storage"} {
 		if err := os.Mkdir(filepath.Join(root,name),0755); err != nil { t.Fatal(err) }
 	}
-	if err := os.Chown(filepath.Join(root,"work"),421361,421361); err != nil { t.Fatal(err) }
+	mountStorageFixture(t,filepath.Join(root,"storage"),421361)
 	if err := os.WriteFile(filepath.Join(root,"private","secret"),[]byte("synthetic"),0644); err != nil { t.Fatal(err) }
 	exe,err := os.Executable()
 	if err != nil { t.Fatal(err) }
@@ -151,12 +152,12 @@ func TestKernelGuardedStrictHostProfile(t *testing.T) {
 	control.SysProcAttr = &syscall.SysProcAttr{Credential:&syscall.Credential{Uid:421361,Gid:421361}}
 	if out,err:=control.CombinedOutput();err!=nil||!strings.Contains(string(out),"PASS: TestGuardedHostProfilePayload"){t.Fatalf("unguarded control: %v %s",err,out)}
 	count(allow,1);count(deny,1)
-	read,execute := []string{filepath.Join(root,"work"),exe},[]string{exe}
+	read,execute := []string{filepath.Join(root,"storage","work"),exe},[]string{exe}
 	for _,path:=range []string{"/usr/lib","/lib","/lib64","/etc/ld.so.cache"}{
 		if _,err:=os.Stat(path);err!=nil{continue}
 		read=append(read,path);if path!="/etc/ld.so.cache"{execute=append(execute,path)}
 	}
-	policy,err:=json.Marshal(guardedFilesystemPolicy{Read:read,Write:[]string{filepath.Join(root,"work")},Execute:execute})
+	policy,err:=json.Marshal(guardedFilesystemPolicy{Read:read,Write:[]string{filepath.Join(root,"storage","work")},Execute:execute})
 	if err!=nil{t.Fatal(err)}
 	endpoints,err:=json.Marshal([]string{allow.Addr().String()})
 	if err!=nil{t.Fatal(err)}
@@ -179,13 +180,13 @@ func TestKernelGuardedStrictHostProfile(t *testing.T) {
 		t.Run(tc.key,func(t *testing.T){
 			t.Setenv(tc.key,tc.value)
 			if err:=runGuardedAgent(argv("parent"));err==nil||!strings.Contains(err.Error(),tc.reason){t.Fatalf("expected admission refusal: %v",err)}
-			if _,err:=os.Stat(filepath.Join(root,"work","parent"));!os.IsNotExist(err){t.Fatalf("payload marker should be absent: %v",err)}
+			if _,err:=os.Stat(filepath.Join(root,"storage","work","parent"));!os.IsNotExist(err){t.Fatalf("payload marker should be absent: %v",err)}
 		})
 	}
 	if err:=runGuardedAgent(argv("parent"));err!=nil{t.Fatal(err)}
 	count(allow,2);count(deny,0)
 	for _,mode:=range []string{"parent","child"}{
-		if data,err:=os.ReadFile(filepath.Join(root,"work",mode));err!=nil||string(data)!="ran"{t.Fatalf("%s marker: %q %v",mode,data,err)}
+		if data,err:=os.ReadFile(filepath.Join(root,"storage","work",mode));err!=nil||string(data)!="ran"{t.Fatalf("%s marker: %q %v",mode,data,err)}
 	}
 	t.Log("KERNEL PROOF: strict parent and child retained permitted effects; no denied receiver connections or ambient credentials")
 }
