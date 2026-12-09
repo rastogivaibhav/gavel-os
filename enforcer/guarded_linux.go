@@ -264,6 +264,7 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 			return fmt.Errorf("SECURITY BLOCKER: pre-spawn resource budget: %w", err)
 		}
 		log.Printf("guarded_resource_budget cgroup=%s cpu_millicores=%d memory_bytes=%d pids_max=%d swap_max=0 oom_group=1", cg, budget.CPUMillicores, budget.MemoryBytes, budget.PidsMax)
+		log.Printf("guarded_storage_budget cgroup=%s root=%s bytes=%d inodes=%d medium=tmpfs noswap=true",cg,budget.StorageRoot,budget.StorageBytes,budget.StorageInodes)
 	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: protected process could not be spawned inside cgroup: %w", err)
