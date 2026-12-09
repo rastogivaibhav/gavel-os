@@ -76,6 +76,9 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	if err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: filesystem policy: %w", err)
 	}
+	if strict {
+		if err:=verifyGuardedStorage(budget,uid,gid,fsArgs);err!=nil{return fmt.Errorf("SECURITY BLOCKER: storage budget: %w",err)}
+	}
 	preflight := runLinuxPreflight()
 	if approval != "" && preflight.PolicySource != "control_plane" {
 		return fmt.Errorf("SECURITY BLOCKER: approved restart requires remote policy authority")
@@ -256,6 +259,7 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 		return fmt.Errorf("SECURITY BLOCKER: descriptor isolation unavailable: %w", err)
 	}
 	if strict {
+		if err:=verifyGuardedStorage(budget,uid,gid,fsArgs);err!=nil{return fmt.Errorf("SECURITY BLOCKER: pre-spawn storage budget: %w",err)}
 		if err := verifyGuardedResourceBudget(cg, budget); err != nil {
 			return fmt.Errorf("SECURITY BLOCKER: pre-spawn resource budget: %w", err)
 		}
@@ -368,6 +372,9 @@ func guardedWorkloadEnvironment(env []string) []string {
 			strings.HasPrefix(entry, guardedCPUBudgetEnv+"=") ||
 			strings.HasPrefix(entry, guardedMemoryBudgetEnv+"=") ||
 			strings.HasPrefix(entry, guardedPidsBudgetEnv+"=") ||
+			strings.HasPrefix(entry, guardedStorageRootEnv+"=") ||
+			strings.HasPrefix(entry, guardedStorageBytesEnv+"=") ||
+			strings.HasPrefix(entry, guardedStorageInodesEnv+"=") ||
 			strings.HasPrefix(entry, "GAVEL_AGENT_FS_POLICY=") ||
 			strings.HasPrefix(entry, "GAVEL_AGENT_FS_PROFILE=") ||
 			strings.HasPrefix(entry, "GAVEL_AGENT_NET_PROFILE=") ||
