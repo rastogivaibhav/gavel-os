@@ -158,3 +158,7 @@ P0.5 policy digest slice adds a versioned canonical config+seccomp digest, optio
 ## P0 strict host admission composition — 2026-12-09 (IMPLEMENTED_UNVERIFIED)
 
 T02/T05–T07/T13: explicit strict profile requires effective isolated filesystem and local default-deny TCP service policy, fixed environment and neutral working directory before launch. TestKernelGuardedStrictHostProfile added to the mandatory inventory (29 assertions). No pass claim before CI; resource-consumption limits and independent verification remain open. Existing compatibility mode is not strict containment.
+
+## P0 per-workload resource consumption (IMPLEMENTED_UNVERIFIED)
+
+Strict host profile requires finite cgroup v2 CPU, memory (no swap, group OOM), and task budgets. New mandatory TestKernelGuardedResourceBudgets (30th case) tests real bounded CPU throttling, bounded excess-task rejection, memory group OOM and no-payload failure paths. See P0_RESOURCE_ISOLATION_GOAL.md for policy parameters, aggregate capacity and scope limitations. Await CI; no host-wide exhaustion or disk protection claim.

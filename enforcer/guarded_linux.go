@@ -48,6 +48,10 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	if err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: host profile: %w", err)
 	}
+	budget, err := guardedResourceBudgetFromEnv(strict)
+	if err != nil {
+		return fmt.Errorf("SECURITY BLOCKER: resource budget: %w", err)
+	}
 	bootLease, err := acquireGuardedBootLease(false)
 	if err != nil { return fmt.Errorf("SECURITY BLOCKER: boot lifecycle: %w",err) }
 	defer bootLease.Close()
@@ -103,7 +107,7 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 		return fmt.Errorf("SECURITY BLOCKER: cannot prepare syscall policy: %w", err)
 	}
 	defer filter.Close()
-	digest, err := guardedPolicyDigest(config, uid, gid, preflight.PolicySource, fsArgs, filter)
+	digest, err := guardedPolicyDigestWithBudget(config, uid, gid, preflight.PolicySource, fsArgs, filter, budget)
 	if err != nil { return fmt.Errorf("SECURITY BLOCKER: policy digest: %w", err) }
 	if approval != "" {
 		if err := verifyGuardedApprovedDigest(approval, digest); err != nil {
@@ -161,6 +165,11 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 
 	if err := validateGuardedCgroup(cg); err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: untrusted protected cgroup: %w", err)
+	}
+	if strict {
+		if err := applyGuardedResourceBudget(cg, budget); err != nil {
+			return fmt.Errorf("SECURITY BLOCKER: install resource budget: %w", err)
+		}
 	}
 	pin, err := attachPinnedGuardedEnforcerWithCheckpoint(cg, config, checkpoint)
 	if err != nil {
@@ -246,6 +255,12 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	if err := sealAmbientDescriptors(); err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: descriptor isolation unavailable: %w", err)
 	}
+	if strict {
+		if err := verifyGuardedResourceBudget(cg, budget); err != nil {
+			return fmt.Errorf("SECURITY BLOCKER: pre-spawn resource budget: %w", err)
+		}
+		log.Printf("guarded_resource_budget cgroup=%s cpu_millicores=%d memory_bytes=%d pids_max=%d swap_max=0 oom_group=1", cg, budget.CPUMillicores, budget.MemoryBytes, budget.PidsMax)
+	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: protected process could not be spawned inside cgroup: %w", err)
 	}
@@ -300,6 +315,13 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 		return fmt.Errorf("SECURITY CRITICAL: cannot confirm protected workload exited: %w", err)
 	}
 	terminated = true
+	if strict {
+		if counters, err := guardedResourceCounters(cg); err != nil {
+			log.Printf("guarded_resource_evidence unavailable: %v", err)
+		} else {
+			log.Printf("guarded_resource_evidence cgroup=%s %s", cg, counters)
+		}
+	}
 	if !childExited { waitErr = <-waited }
 	if policyErr != nil { return fmt.Errorf("SECURITY BLOCKER: active guarded policy authorization lost: %w", policyErr) }
 	if waitErr != nil && !stopRequested {
@@ -343,6 +365,9 @@ func guardedWorkloadEnvironment(env []string) []string {
 			strings.HasPrefix(entry, "NLSPATH=") ||
 			strings.HasPrefix(entry, "TZDIR=") ||
 			strings.HasPrefix(entry, guardedHostProfileEnv+"=") ||
+			strings.HasPrefix(entry, guardedCPUBudgetEnv+"=") ||
+			strings.HasPrefix(entry, guardedMemoryBudgetEnv+"=") ||
+			strings.HasPrefix(entry, guardedPidsBudgetEnv+"=") ||
 			strings.HasPrefix(entry, "GAVEL_AGENT_FS_POLICY=") ||
 			strings.HasPrefix(entry, "GAVEL_AGENT_FS_PROFILE=") ||
 			strings.HasPrefix(entry, "GAVEL_AGENT_NET_PROFILE=") ||

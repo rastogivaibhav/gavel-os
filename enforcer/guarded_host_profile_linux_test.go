@@ -22,6 +22,9 @@ func TestGuardedHostProfileValidation(t *testing.T) {
 	t.Setenv(guardedNetProfileEnv, "tcp-services")
 	t.Setenv("GAVEL_MACHINE_KEY", "")
 	t.Setenv("GAVEL_POLICY_AUTHORITY", "")
+	t.Setenv(guardedCPUBudgetEnv, "500")
+	t.Setenv(guardedMemoryBudgetEnv, "134217728")
+	t.Setenv(guardedPidsBudgetEnv, "64")
 	if strict, err := guardedHostProfile(); err != nil || !strict {
 		t.Fatalf("valid strict composition: %v %v", strict, err)
 	}
@@ -55,6 +58,9 @@ func TestGuardedHostProfileValidation(t *testing.T) {
 	if err != nil { t.Fatal(err) }
 	if guardedLaunchSchema() != guardedStrictPolicySchema { t.Fatal("strict schema missing") }
 	if err := os.Unsetenv(guardedHostProfileEnv); err != nil { t.Fatal(err) }
+	for _,key := range []string{guardedCPUBudgetEnv,guardedMemoryBudgetEnv,guardedPidsBudgetEnv} {
+		if err := os.Unsetenv(key); err != nil { t.Fatal(err) }
+	}
 	legacy, err := guardedPolicyDigest(config, 42, 42, "local_env", nil, f)
 	if err != nil || legacy == digest { t.Fatal("strict launch contract not distinguished in digest") }
 }
@@ -162,6 +168,9 @@ func TestKernelGuardedStrictHostProfile(t *testing.T) {
 	t.Setenv(guardedFilesystemEnv,string(policy))
 	t.Setenv(guardedNetProfileEnv,"tcp-services")
 	t.Setenv(guardedTCPAllowEnv,string(endpoints))
+	t.Setenv(guardedCPUBudgetEnv,"500")
+	t.Setenv(guardedMemoryBudgetEnv,"134217728")
+	t.Setenv(guardedPidsBudgetEnv,"64")
 	for _,tc:=range []struct{key,value,reason string}{
 		{guardedFilesystemProfileEnv,"","isolated filesystem"},
 		{guardedNetProfileEnv,"","tcp-services"},

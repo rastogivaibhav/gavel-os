@@ -9,7 +9,7 @@ import (
 
 const guardedHostProfileEnv = "GAVEL_AGENT_HOST_PROFILE"
 const guardedStrictHostProfile = "strict"
-const guardedStrictPolicySchema = "gavel-guarded-policy-v2-strict"
+const guardedStrictPolicySchema = "gavel-guarded-policy-v3-strict"
 
 // Strict admission is a composition of existing OS controls, not a new
 // isolation engine. Remote TCP allowlists are not supported yet.
