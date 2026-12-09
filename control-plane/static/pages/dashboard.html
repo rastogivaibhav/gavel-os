@@ -156,7 +156,7 @@
 <div class="flex items-center gap-4">
 <span class="text-lg font-bold text-slate-900">GAVEL OS</span>
 <div class="h-4 w-[1px] bg-slate-200"></div>
-<span class="text-xs font-medium text-slate-500">System Status: Online</span>
+<span class="text-xs font-medium text-slate-500">Protection: see live evidence below</span>
 </div>
 <div class="flex items-center gap-6">
 <div class="relative group">
@@ -188,6 +188,19 @@
                     </button>
 </div>
 </header>
+<section class="bg-white p-6 border border-slate-200 rounded-lg mb-stack-lg" aria-labelledby="protection-heading">
+<h3 id="protection-heading" class="font-headline-md text-headline-md">Linux runtime protection evidence</h3>
+<p>Runtime-reported attachment snapshots, not live kernel attestation. Only this panel uses live heartbeat data; the illustrative dashboard below is not security evidence.</p>
+<form id="protection-login" autocomplete="off">
+<label for="protection-key">Operator API key</label>
+<input id="protection-key" type="password" autocomplete="off" required>
+<button type="submit">Load evidence</button>
+<button type="button" id="protection-lock">Clear and disconnect</button>
+</form>
+<p id="protection-status" role="status" aria-live="polite">Unknown — no evidence loaded.</p>
+<ul id="protection-hosts"></ul>
+</section>
+<p class="text-sm text-slate-500">Illustrative dashboard metrics — not connected to live evidence.</p>
 <!-- KPI Row: Bento Grid Style -->
 <div class="grid grid-cols-1 md:grid-cols-4 gap-gutter mb-stack-lg">
 <div class="bg-white p-6 border border-slate-200 rounded-lg shadow-sm hover:border-emerald-200 transition-colors">
@@ -408,8 +421,8 @@
 <img alt="Cybersecurity interface concept" class="w-full h-full object-cover" data-alt="Stylized macro photography of a glass circuit board with emerald green light flowing through fiber optics, high precision, minimalist tech aesthetic" src="https://lh3.googleusercontent.com/aida-public/AB6AXuA1J6fzSc6536pmMz4i5eY_Pw13gDSLG6o_1isUQcUxIMFV5K5SvGfxcTExaH21KFT7b35SQ5zpf_XgbbOfFPZhuBg0J8YorsCSxL3-HNTSSf02pXunp1oBw5Wh2mwtlXIgrf-ROrhMw_XuRL78YDyF8YoJRh5fAJDoS_Mg7PahRBBM4v_DcIowpOx9hqO1hflrwwgK1xRifbm7b5TWpvTpx70Rcq9eywRqX7VsvWu-zx3RHNot-rG9vxAzYE2Id7VbRHnVMFiqOyTO"/>
 <div class="absolute inset-0 bg-gradient-to-r from-emerald-950/80 to-transparent flex items-center p-12">
 <div class="max-w-md">
-<h4 class="text-white font-display-lg text-display-lg mb-2">Advanced Protection Enabled</h4>
-<p class="text-emerald-50 text-body-sm mb-6">AI-driven behavioral analysis is monitoring all traffic patterns for zero-day vulnerabilities.</p>
+<h4 class="text-white font-display-lg text-display-lg mb-2">Protection capabilities — illustrative</h4>
+<p class="text-emerald-50 text-body-sm mb-6">This illustration does not establish active protection, traffic monitoring or vulnerability detection.</p>
 <button class="bg-white text-emerald-950 px-6 py-3 font-label-caps text-label-caps hover:bg-emerald-50 transition-colors">
                                 CONFIGURE ANALYSIS
                             </button>
@@ -420,4 +433,5 @@
 </div>
 </main>
 <!-- FAB Suppression: Contextually omitted as this is a primary dashboard/monitor screen -->
+<script src="/static/js/protection-dashboard.js" defer></script>
 </body></html>

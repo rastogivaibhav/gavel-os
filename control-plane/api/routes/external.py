@@ -20,6 +20,7 @@ from api.middleware.rate_limit import (
     LIMIT_VALIDATE,
     limiter,
 )
+from api.protection_snapshot import protection_snapshots
 from api.routes import query as query_route
 from api.routes.telemetry import manager as telemetry_manager
 from api.runtime_contract import (
@@ -275,6 +276,7 @@ async def runtime_heartbeat(request: Request, payload: MachineHeartbeatRequest):
             },
         )
     )
+    protection_snapshots(request.app).record(payload, control_plane_status)
     return MachineHeartbeatResponse(
         host_id=payload.host_id,
         runtime_os=payload.runtime_os,
