@@ -25,6 +25,7 @@ func TestGuardedResourceBudgetValidation(t *testing.T) {
 	t.Setenv(guardedCPUBudgetEnv,"250")
 	t.Setenv(guardedMemoryBudgetEnv,"67108864")
 	t.Setenv(guardedPidsBudgetEnv,"16")
+	setStorageFixtureEnv(t,"/mnt/gavel-unit-storage")
 	b,err:=guardedResourceBudgetFromEnv(true)
 	if err!=nil||b.CPUMillicores!=250||b.MemoryBytes!=67108864||b.PidsMax!=16{t.Fatalf("budget: %+v %v",b,err)}
 	if b.limits()[0].value!="25000 100000"{t.Fatal("CPU conversion")}
@@ -105,8 +106,10 @@ func TestGuardedResourcePayload(t *testing.T) {
 func TestKernelGuardedResourceBudgets(t *testing.T) {
 	if os.Getenv("GAVEL_RUN_KERNEL_TESTS")!="1"{t.Skip("requires authorized disposable VM")}
 	if os.Geteuid()!=0{t.Fatal("requires root")}
-	root,err:=os.MkdirTemp("/tmp","gavel-budget-");if err!=nil{t.Fatal(err)};defer os.RemoveAll(root)
-	if err:=os.Chown(root,421362,421362);err!=nil{t.Fatal(err)}
+	mountRoot,err:=os.MkdirTemp("/mnt","gavel-budget-");if err!=nil{t.Fatal(err)}
+	t.Cleanup(func(){_ = os.Remove(mountRoot)})
+	mountStorageFixture(t,mountRoot,421362)
+	root:=filepath.Join(mountRoot,"work")
 	exe,err:=os.Executable();if err!=nil{t.Fatal(err)}
 	argv:=func(mode string)[]string{return []string{exe,"-test.run=^TestGuardedResourcePayload$","-test.v","--","gavel-resource-probe",mode,filepath.Join(root,mode),exe}}
 	marker:=func(mode string,want bool){
