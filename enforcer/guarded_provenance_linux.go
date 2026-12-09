@@ -37,9 +37,16 @@ type guardedPolicySnapshot struct {
 	SeccompSHA256 string
 	Environment []string `json:",omitempty"`
 	WorkingDirectory string `json:",omitempty"`
+	ResourceBudget *guardedResourceBudget `json:",omitempty"`
 }
 
 func guardedPolicyDigest(config LinuxEnforcerConfig, uid,gid uint32, source string, fsArgs []string, filter *os.File)(string,error){
+	budget, err := guardedResourceBudgetFromEnv(guardedLaunchSchema() == guardedStrictPolicySchema)
+	if err != nil { return "",err }
+	return guardedPolicyDigestWithBudget(config,uid,gid,source,fsArgs,filter,budget)
+}
+
+func guardedPolicyDigestWithBudget(config LinuxEnforcerConfig, uid,gid uint32, source string, fsArgs []string, filter *os.File, budget *guardedResourceBudget)(string,error){
 	if filter==nil || !config.ProtectAll || len(config.MonitoredPIDs)!=0 {
 		return "",fmt.Errorf("expected resolved guarded configuration and sealed filter")
 	}
@@ -69,6 +76,10 @@ func guardedPolicyDigest(config LinuxEnforcerConfig, uid,gid uint32, source stri
 	if snapshot.Schema == guardedStrictPolicySchema {
 		snapshot.Environment = strictGuardedEnvironment()
 		snapshot.WorkingDirectory = "/"
+		if budget == nil { return "",fmt.Errorf("strict digest requires resource budget") }
+		snapshot.ResourceBudget = budget
+	} else if budget != nil {
+		return "",fmt.Errorf("resource budget requires strict profile")
 	}
 	raw,err:=json.Marshal(snapshot);if err!=nil{return "",err}
 	sum:=sha256.Sum256(raw)
