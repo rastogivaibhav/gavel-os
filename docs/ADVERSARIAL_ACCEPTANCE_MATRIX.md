@@ -154,3 +154,7 @@ Latest full merged-tree equivalent CI: [45910987476](https://github.com/rastogiv
 | T15 | OUT OF SCOPE | No general kernel exploit protection |
 
 P0.5 policy digest slice adds a versioned canonical config+seccomp digest, optional expected-digest admission before attachment and trusted supervisor snapshot log after pinning. No cryptographic signature or remote anchoring. New tests pending. The original programme remains active.
+
+## P0 strict host admission composition — 2026-12-09 (IMPLEMENTED_UNVERIFIED)
+
+T02/T05–T07/T13: explicit strict profile requires effective isolated filesystem and local default-deny TCP service policy, fixed environment and neutral working directory before launch. TestKernelGuardedStrictHostProfile added to the mandatory inventory (29 assertions). No pass claim before CI; resource-consumption limits and independent verification remain open. Existing compatibility mode is not strict containment.
