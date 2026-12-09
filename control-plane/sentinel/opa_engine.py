@@ -12,7 +12,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin
 from urllib.request import Request, urlopen
 
-from sentinel.circuit_breaker import CircuitBreaker
+from sentinel.circuit_breaker import CircuitBreaker, CircuitOpenError
 
 logger = logging.getLogger("sentinel.opa")
 
@@ -57,7 +57,10 @@ class OPAValidationEngine:
             )
             with urlopen(request, timeout=self.timeout_seconds) as response:
                 raw = response.read().decode("utf-8")
-                return json.loads(raw) if raw else {}
+                result = json.loads(raw) if raw else {}
+                if not isinstance(result, dict):
+                    raise ValueError("OPA response must be a JSON object")
+                return result
 
         try:
             return self.circuit_breaker.call(_make_request)
@@ -69,7 +72,7 @@ class OPAValidationEngine:
         try:
             self._request_json("/health")
             return True
-        except (URLError, HTTPError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        except (CircuitOpenError, URLError, HTTPError, TimeoutError, OSError, ValueError) as exc:
             logger.warning("OPA health check failed: %s", exc)
             return False
 
@@ -108,7 +111,7 @@ class OPAValidationEngine:
             logger.error("OPA evaluation failed: %s", exc)
             return False, "Internal Security Error: Policy Engine Unavailable"
 
-        is_allowed = bool(response.get("result", False))
+        is_allowed = response.get("result") is True
         if is_allowed:
             return True, "Authorized by OPA"
         return False, "Access Denied by PBAC Rego Rules"
@@ -158,8 +161,8 @@ class OPAValidationEngine:
             logger.error("Runtime policy evaluation failed: %s", exc)
             return False, "Policy Engine Error (fail-closed)"
 
-        is_allowed = bool(response.get("result", False))
-        verdict = response.get("verdict", "DENY")
+        is_allowed = response.get("result") is True
+        verdict = "ALLOW" if is_allowed else "DENY"
 
         if is_allowed:
             return True, f"Authorized by Runtime Policy ({verdict})"
