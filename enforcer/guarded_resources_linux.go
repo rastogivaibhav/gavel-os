@@ -24,10 +24,13 @@ type guardedResourceBudget struct {
 	CPUMillicores uint64
 	MemoryBytes uint64
 	PidsMax uint64
+	StorageRoot string
+	StorageBytes uint64
+	StorageInodes uint64
 }
 
 func guardedResourceBudgetFromEnv(strict bool) (*guardedResourceBudget, error) {
-	for _, key := range []string{guardedCPUBudgetEnv, guardedMemoryBudgetEnv, guardedPidsBudgetEnv} {
+	for _, key := range []string{guardedCPUBudgetEnv, guardedMemoryBudgetEnv, guardedPidsBudgetEnv, guardedStorageRootEnv, guardedStorageBytesEnv, guardedStorageInodesEnv} {
 		if _, set := os.LookupEnv(key); set && !strict {
 			return nil, fmt.Errorf("%s requires strict host profile", key)
 		}
@@ -52,7 +55,14 @@ func guardedResourceBudgetFromEnv(strict bool) (*guardedResourceBudget, error) {
 	}
 	pids, err := read(guardedPidsBudgetEnv, 1, 32768)
 	if err != nil { return nil, err }
-	return &guardedResourceBudget{CPUMillicores:cpu, MemoryBytes:mem, PidsMax:pids}, nil
+	root := os.Getenv(guardedStorageRootEnv)
+	if !storagePathValid(root) { return nil,fmt.Errorf("invalid %s",guardedStorageRootEnv) }
+	storage,err:=read(guardedStorageBytesEnv,1<<20,mem/2)
+	if err!=nil{return nil,err}
+	if storage%uint64(os.Getpagesize())!=0{return nil,fmt.Errorf("storage budget must be page aligned")}
+	inodes,err:=read(guardedStorageInodesEnv,16,65536)
+	if err!=nil{return nil,err}
+	return &guardedResourceBudget{CPUMillicores:cpu, MemoryBytes:mem, PidsMax:pids, StorageRoot:root, StorageBytes:storage, StorageInodes:inodes}, nil
 }
 
 type guardedLimit struct { name, value string }
