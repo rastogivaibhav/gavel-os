@@ -1,0 +1,7 @@
+# Linux heartbeat protection evidence (M0/T13)
+
+PR #40 extends PR #39 (merged at 3747243f28ce5df248e0c59b81624f4ba4041d65) with an additive Linux heartbeat contract. PR #38's forced-stop acceptance is also merged at 6fffeeef341cb81088b8d38f0280cdfc32c1f441. Validate the combined tree through the normal master-targeted PR workflows before merge.
+
+The three optional heartbeat fields `protection_state`, `enforcement_attached`, and `protection_reason` must be supplied together or omitted together. The state must agree with runtime mode and attachment; attachment requires capability; explicit audit requires OPERATOR_AUDIT_ONLY. The machine-authenticated endpoint echoes the validated fields and includes them in component-health telemetry. Legacy clients may omit the fields; absence or null is unknown, never evidence of attached protection. Control-plane reachability is distinct from runtime protection. Upgrade the control plane before deploying the new Go sender, since older strict receivers reject new fields.
+
+This is a runtime-reported snapshot of startup attachment, not a fresh kernel query, cryptographic attestation, host-wide mediation, proof of guarded agent coverage, or a promise that attachment persists indefinitely. Dashboard rendering, stale-evidence handling and independent reproduction remain outstanding. A0/A1 under trusted host/runtime assumptions only. P0.7 stays deferred at the owner's explicit direction. CI pending; no new tested claim until actual results are inspected.
