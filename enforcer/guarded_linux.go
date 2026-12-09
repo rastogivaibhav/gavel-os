@@ -44,6 +44,10 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("guarded runner requires a privileged supervisor in an isolated cgroup-v2 host")
 	}
+	strict, err := guardedHostProfile()
+	if err != nil {
+		return fmt.Errorf("SECURITY BLOCKER: host profile: %w", err)
+	}
 	bootLease, err := acquireGuardedBootLease(false)
 	if err != nil { return fmt.Errorf("SECURITY BLOCKER: boot lifecycle: %w",err) }
 	defer bootLease.Close()
@@ -87,6 +91,9 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	config.MonitoredPIDs = nil
 	config.ProtectAll = true
 	if err := configureGuardedTCPProfile(&config); err != nil { return fmt.Errorf("SECURITY BLOCKER: TCP service profile: %w", err) }
+	if strict && (len(fsArgs) == 0 || !config.TCPOnly || preflight.PolicySource != "local_env") {
+		return fmt.Errorf("SECURITY BLOCKER: strict host profile requires effective filesystem and default-deny TCP policy")
+	}
 	if !linuxPolicyConfigured(config) {
 		return fmt.Errorf("SECURITY BLOCKER: guarded workload requires a block or redirect policy")
 	}
@@ -171,7 +178,7 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	}
 	pinned = true
 	log.Printf("persistent protected kernel link pinned at %s", pin)
-	log.Printf("guarded_policy_snapshot schema=%s digest=%s cgroup=%s uid=%d gid=%d source=%s", guardedPolicySchema, digest, cg, uid, gid, preflight.PolicySource)
+	log.Printf("guarded_policy_snapshot schema=%s digest=%s cgroup=%s uid=%d gid=%d source=%s", guardedLaunchSchema(), digest, cg, uid, gid, preflight.PolicySource)
 
 	cgfd, err := os.Open(cg)
 	if err != nil {
@@ -213,7 +220,12 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	if err := configureGuardedDescriptors(cmd); err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: descriptor isolation: %w", err)
 	}
-	cmd.Env = guardedWorkloadEnvironment(os.Environ())
+	if strict {
+		cmd.Env = strictGuardedEnvironment()
+		cmd.Dir = "/"
+	} else {
+		cmd.Env = guardedWorkloadEnvironment(os.Environ())
+	}
 	// Atomic cgroup assignment at process creation eliminates the interval
 	// between fork and userspace moving the process into a cgroup.
 	// No insecure fallback if clone3/CLONE_INTO_CGROUP is unsupported.
@@ -330,6 +342,7 @@ func guardedWorkloadEnvironment(env []string) []string {
 			strings.HasPrefix(entry, "LOCPATH=") ||
 			strings.HasPrefix(entry, "NLSPATH=") ||
 			strings.HasPrefix(entry, "TZDIR=") ||
+			strings.HasPrefix(entry, guardedHostProfileEnv+"=") ||
 			strings.HasPrefix(entry, "GAVEL_AGENT_FS_POLICY=") ||
 			strings.HasPrefix(entry, "GAVEL_AGENT_FS_PROFILE=") ||
 			strings.HasPrefix(entry, "GAVEL_AGENT_NET_PROFILE=") ||
