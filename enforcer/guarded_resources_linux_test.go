@@ -36,6 +36,7 @@ func TestGuardedResourceBudgetValidation(t *testing.T) {
 		{guardedMemoryBudgetEnv,"max"},{guardedMemoryBudgetEnv,"67108865"},
 		{guardedMemoryBudgetEnv,"1"},{guardedPidsBudgetEnv,"0"},
 		{guardedPidsBudgetEnv,"32769"},{guardedPidsBudgetEnv,"-1"},
+		{guardedStorageRootEnv,""},{guardedStorageBytesEnv,"0"},{guardedStorageBytesEnv,"33554433"},{guardedStorageInodesEnv,"0"},
 	}{
 		t.Run(tc.key+"="+tc.value,func(t *testing.T){
 			t.Setenv(tc.key,tc.value)
@@ -50,6 +51,9 @@ func TestGuardedResourceBudgetValidation(t *testing.T) {
 	changed:=*b;changed.PidsMax++
 	d,err:=guardedPolicyDigestWithBudget(cfg,42,42,"local_env",nil,f,&changed)
 	if err!=nil||a==d{t.Fatal("resource budget not bound to digest")}
+	changed=*b;changed.StorageInodes++
+	d,err=guardedPolicyDigestWithBudget(cfg,42,42,"local_env",nil,f,&changed)
+	if err!=nil||a==d{t.Fatal("storage budget not bound to digest")}
 }
 
 // Only run bounded synthetic operations in a disposable kernel acceptance VM.
