@@ -119,6 +119,9 @@ func main() {
 		}
 		return
 	}
+	if _, set := os.LookupEnv(guardedHostProfileEnv); set {
+		log.Fatal("SECURITY BLOCKER: host protection profile requires guarded run or restart; daemon monitoring is not strict containment")
+	}
 	preflightOnly := flag.Bool("preflight", false, "print runtime preflight and exit")
 	auditOnly := flag.Bool("audit-only", false, "explicitly start in UNPROTECTED audit-only mode; never use for protected agents")
 	flag.Parse()
