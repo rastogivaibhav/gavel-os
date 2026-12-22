@@ -22,8 +22,20 @@ type hostIdentitySnapshot struct {
 
 func newHostIdentitySnapshot(bootID string, records map[HostProcessIdentity]HostSubjectClass) hostIdentitySnapshot {
  s := hostIdentitySnapshot{bootID:bootID, subjects:make(map[HostProcessIdentity]HostSubjectClass)}
+ // A snapshot cannot establish which instance is live when the same host
+ // PID appears with different start times. Deny every conflicting record
+ // rather than selecting one by map iteration order.
+ seen := make(map[uint32]HostProcessIdentity)
+ ambiguous := make(map[uint32]bool)
+ for id := range records {
+  if !id.valid() || id.BootID != bootID { continue }
+  if prior, ok := seen[id.HostPID]; ok && prior != id {
+   ambiguous[id.HostPID] = true
+  }
+  seen[id.HostPID] = id
+ }
  for id, class := range records {
-  if id.valid() && id.BootID == bootID {
+  if id.valid() && id.BootID == bootID && !ambiguous[id.HostPID] {
    switch class {
    case HostRegistered, HostTrustedService, HostRestricted:
     s.subjects[id] = class
