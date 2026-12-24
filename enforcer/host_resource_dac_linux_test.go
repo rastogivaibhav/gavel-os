@@ -30,6 +30,17 @@ func TestHostResourceDACBaseline(t *testing.T) {
  }
  if out,err:=run(0);err!=nil||string(out)!="synthetic"{t.Fatalf("trusted control: %q %v",out,err)}
  if out,err:=run(65534);err==nil{t.Fatalf("unknown workload read protected data: %q",out)}
+ // Verify the denied workload cannot modify the protected resource either.
+ write:=func() error {
+  cmd:=exec.Command("/bin/sh","-c",`printf changed > "$1"`,"sh",path)
+  cmd.SysProcAttr=&syscall.SysProcAttr{Credential:&syscall.Credential{Uid:65534,Gid:65534,Groups:[]uint32{}}}
+  return cmd.Run()
+ }
+ if err:=write();err==nil{t.Fatal("unknown workload modified protected resource")}
+ if data,err:=os.ReadFile(path);err!=nil||string(data)!="synthetic"{t.Fatalf("protected sentinel changed: %q %v",data,err)}
  if err=os.Chmod(path,0644);err!=nil{t.Fatal(err)}
  if out,err:=run(65534);err!=nil||string(out)!="synthetic"{t.Fatalf("unprotected positive control: %q %v",out,err)}
+ if err=os.Chmod(path,0666);err!=nil{t.Fatal(err)}
+ if err=write();err!=nil{t.Fatalf("unprotected write control: %v",err)}
+ if data,err:=os.ReadFile(path);err!=nil||string(data)!="changed"{t.Fatalf("write control did not change sentinel: %q %v",data,err)}
 }
