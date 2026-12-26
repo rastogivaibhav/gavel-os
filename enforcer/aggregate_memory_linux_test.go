@@ -122,7 +122,10 @@ func TestKernelAggregateMemoryConcurrent(t *testing.T){
      if !strings.Contains(string(r.out),"service-cgroup=0::"){t.Error("missing service cgroup evidence")}
     }else{
      t.Logf("worker %s: %v %s",r.label,r.err,r.out)
-     if r.err!=nil{failures++}
+     if r.err!=nil{
+      failures++
+      if !strings.Contains(string(r.out),"protected workload exited with error: signal: killed"){t.Errorf("unexpected failure, not kernel kill: %s",r.out)}
+     }
     }
    }
    if ctx.Err()!=nil{t.Fatal(ctx.Err())}
@@ -153,9 +156,22 @@ func TestKernelAggregateMemoryConcurrent(t *testing.T){
    if mode=="nonbinding"{
     if failures!=0||completed!=2||localOOM!=0||killed!=0||localMax!=0{t.Fatal("positive guarded control failed")}
    }else{
-    if failures!=1||completed!=1||localOOM==0||localMax==0||killed==0{t.Fatalf("aggregate memory outcome: failures=%d completed=%d parent_oom=%d parent_max=%d killed=%d",failures,completed,localOOM,localMax,killed)}
+    if failures<1||failures+completed!=2||localOOM==0||localMax==0||killed==0{t.Fatalf("aggregate memory outcome: failures=%d completed=%d parent_oom=%d parent_max=%d killed=%d",failures,completed,localOOM,localMax,killed)}
    }
    if err:=p.verify(cg,b);err!=nil{t.Fatal(err)}
+   // Parent OOM may select multiple victims before asynchronous cleanup.
+   // Verify a fresh guarded workload can complete after pressure subsides.
+   if mode=="aggregate"{
+    f:=fixtures[0]
+    marker:=filepath.Join(f.work,"recovery")
+    id:=strconv.Itoa(f.uid)
+    cmd:=exec.CommandContext(ctx,exe,"-test.run=^TestAggregateMemorySupervisor$","-test.v","--","aggregate-memory-supervisor",strconv.FormatInt(time.Now().Add(500*time.Millisecond).UnixNano(),10),marker,"bounded")
+    cmd.Env=append(os.Environ(),"GAVEL_CGROUP_PATH="+cg,aggregateParentEnv+"="+string(contract),"GAVEL_AGENT_UID="+id,"GAVEL_AGENT_GID="+id,"GAVEL_MACHINE_KEY=","GAVEL_POLICY_AUTHORITY=","GAVEL_BLOCKED_IPS=","GAVEL_BLOCKED_IPV6=","GAVEL_MONITORED_PIDS=","GAVEL_PROXY_IPV4=","GAVEL_PROXY_PORT=",guardedHostProfileEnv+"=strict",guardedFilesystemProfileEnv+"=isolated",guardedFilesystemEnv+"="+string(f.policy),guardedNetProfileEnv+"=tcp-services",guardedTCPAllowEnv+"=[]",guardedCPUBudgetEnv+"=500",guardedMemoryBudgetEnv+"=134217728",guardedPidsBudgetEnv+"=32",guardedStorageRootEnv+"="+f.root,guardedStorageBytesEnv+"=8388608",guardedStorageInodesEnv+"=128")
+    if out,e:=cmd.CombinedOutput();e!=nil{t.Fatalf("post-pressure recovery: %v %s",e,out)}
+    if raw,e:=os.ReadFile(marker);e!=nil||string(raw)!="completed"{t.Fatalf("missing recovery completion: %v",e)}
+    if readCounter("memory.events.local","oom")!=localOOM||readCounter("memory.events","oom_kill")!=killed{t.Fatal("new OOM during recovery")}
+    t.Log("KERNEL PROOF: fresh guarded workload completed after aggregate OOM without new OOM events")
+   }
    entries,err:=os.ReadDir(cg);if err!=nil{t.Fatal(err)}
    for _,e:=range entries{if e.IsDir(){t.Fatalf("residual child cgroup: %s",e.Name())}}
    t.Logf("KERNEL PROOF: %s parent_bytes=%d completed=%d failures=%d parent_oom=%d parent_max=%d oom_kill=%d service_heartbeats=%d max_gap=%s",mode,ceiling,completed,failures,localOOM,localMax,killed,len(ticks),time.Duration(worst))
