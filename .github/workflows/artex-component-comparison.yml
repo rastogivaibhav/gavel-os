@@ -61,7 +61,11 @@ jobs:
             sudo -n mount -t bpf bpf /sys/fs/bpf
           fi
           findmnt -n -o FSTYPE --target /sys/fs/bpf | grep -qx bpf
-          for case in TestKernelGuardedStrictHostProfile TestKernelGuardedResourceBudgets TestKernelGuardedStorageBudget; do
+          cases=(TestKernelGuardedStrictHostProfile TestKernelGuardedResourceBudgets TestKernelGuardedStorageBudget)
+          if [[ "$GITHUB_HEAD_REF" == "feat/mhrp-01-aggregate" ]]; then
+            cases+=(TestKernelAggregateCPUConcurrent)
+          fi
+          for case in "${cases[@]}"; do
             sudo -n unshare --net -- /bin/bash -c '
               set -euo pipefail
               ip link set lo up
