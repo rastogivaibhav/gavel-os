@@ -23,6 +23,10 @@ type aggregateParentPolicy struct {
  CPUMillicores uint64 `json:"cpu_millicores"`
  MemoryBytes uint64 `json:"memory_bytes"`
  PidsMax uint64 `json:"pids_max"`
+ EssentialPath string `json:"essential_path,omitempty"`
+ ReserveCPU uint64 `json:"reserve_cpu_millicores,omitempty"`
+ ReserveMemory uint64 `json:"reserve_memory_bytes,omitempty"`
+ ReservePids uint64 `json:"reserve_pids,omitempty"`
 }
 
 func aggregateParentFromEnv(strict bool)(*aggregateParentPolicy,error){
@@ -36,7 +40,7 @@ func aggregateParentFromEnv(strict bool)(*aggregateParentPolicy,error){
  for d.More(){
   key,err:=d.Token();if err!=nil{return nil,err}
   k,ok:=key.(string);if !ok||fields[k]{return nil,fmt.Errorf("duplicate or invalid aggregate field")}
-  switch k{case "path","cpu_millicores","memory_bytes","pids_max":default:return nil,fmt.Errorf("unknown aggregate field %q",k)}
+  switch k{case "path","cpu_millicores","memory_bytes","pids_max","essential_path","reserve_cpu_millicores","reserve_memory_bytes","reserve_pids":default:return nil,fmt.Errorf("unknown aggregate field %q",k)}
   fields[k]=true
   var v json.RawMessage
   if err:=d.Decode(&v);err!=nil{return nil,err}
@@ -44,10 +48,14 @@ func aggregateParentFromEnv(strict bool)(*aggregateParentPolicy,error){
  if _,err:=d.Token();err!=nil{return nil,err}
  if _,err:=d.Token();err!=io.EOF{return nil,fmt.Errorf("trailing aggregate configuration")}
  var p aggregateParentPolicy
- if len(fields)!=4{return nil,fmt.Errorf("all aggregate fields required")}
+ for _,k:=range []string{"path","cpu_millicores","memory_bytes","pids_max"}{if !fields[k]{return nil,fmt.Errorf("all aggregate fields required")}}
+ if len(fields)!=4&&len(fields)!=8{return nil,fmt.Errorf("all reserve fields required together")}
+ if len(fields)==8{for _,k:=range []string{"essential_path","reserve_cpu_millicores","reserve_memory_bytes","reserve_pids"}{if !fields[k]{return nil,fmt.Errorf("all reserve fields required together")}}}
  if err:=json.Unmarshal([]byte(raw),&p);err!=nil{return nil,err}
  if !filepath.IsAbs(p.Path)||filepath.Clean(p.Path)!=p.Path||p.Path=="/"||strings.ContainsAny(p.Path,"\x00\r\n"){return nil,fmt.Errorf("invalid aggregate parent path")}
  if p.CPUMillicores<10||p.CPUMillicores>100000||p.MemoryBytes<32<<20||p.MemoryBytes>1<<40||p.MemoryBytes%uint64(os.Getpagesize())!=0||p.PidsMax<1||p.PidsMax>32768{return nil,fmt.Errorf("invalid aggregate resource ceiling")}
+ if len(fields)==8&&!p.hasReserve(){return nil,fmt.Errorf("explicit empty reserve")}
+ if err:=p.validateReserve();err!=nil{return nil,err}
  return &p,nil
 }
 
@@ -71,6 +79,7 @@ func(p *aggregateParentPolicy) limits()[]guardedLimit{
 func(p *aggregateParentPolicy) verify(path string,b *guardedResourceBudget)error{
  if p==nil{return nil}
  if err:=p.validateChild(path,b);err!=nil{return err}
+ if err:=p.validateReserve();err!=nil{return err}
  if err:=validateGuardedCgroup(path);err!=nil{return err}
  // Never accept the cgroup mount root as the dedicated aggregate.
  var fs unix.Statfs_t
@@ -94,5 +103,5 @@ func(p *aggregateParentPolicy) verify(path string,b *guardedResourceBudget)error
  enabled:=map[string]bool{}
  for _,v:=range strings.Fields(subtree){enabled[v]=true}
  for _,v:=range []string{"cpu","memory","pids"}{if !enabled[v]{return fmt.Errorf("aggregate child controller not enabled: %s",v)}}
- return nil
+ return p.verifyReserve()
 }

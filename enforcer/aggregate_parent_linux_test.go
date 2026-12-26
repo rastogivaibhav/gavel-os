@@ -60,3 +60,20 @@ func TestKernelAggregateParentAdmission(t *testing.T){
  if err:=p.verify(cg,child);err!=nil{t.Fatal(err)}
  t.Log("kernel readback drift refused; restored configuration admitted")
 }
+
+func TestEssentialReserveContract(t *testing.T){
+ base:=`{"path":"/sys/fs/cgroup/envelope/aggregate","cpu_millicores":250,"memory_bytes":67108864,"pids_max":32`
+ valid:=`,"essential_path":"/sys/fs/cgroup/envelope/essential","reserve_cpu_millicores":500,"reserve_memory_bytes":33554432,"reserve_pids":16}`
+ t.Setenv(aggregateParentEnv,base+valid)
+ p,err:=aggregateParentFromEnv(true);if err!=nil{t.Fatal(err)}
+ outer,service:=p.reserveLimits()
+ if outer[0].value!="75000 100000"||outer[1].value!="100663296"||outer[5].value!="48"||service[5].value!="16"{t.Fatal("incorrect reserve budget arithmetic")}
+ for _,raw:=range []string{
+  base+`,"reserve_pids":16}`,
+  base+strings.Replace(valid,`/envelope/essential`,`/other/essential`,1),
+  base+strings.Replace(valid,`/envelope/essential`,`/envelope/aggregate`,1),
+  base+strings.Replace(valid,`"reserve_pids":16`,`"reserve_pids":32768`,1),
+  base+strings.Replace(valid,`"reserve_cpu_millicores":500`,`"reserve_cpu_millicores":100000`,1),
+  base+strings.Replace(valid,`"reserve_memory_bytes":33554432`,`"reserve_memory_bytes":33554433`,1),
+ }{t.Setenv(aggregateParentEnv,raw);if _,err:=aggregateParentFromEnv(true);err==nil{t.Fatalf("accepted invalid reserve %s",raw)}}
+}

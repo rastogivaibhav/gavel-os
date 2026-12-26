@@ -5,6 +5,7 @@ package main
 import (
  "context"
  "encoding/json"
+ "fmt"
  "os"
  "os/exec"
  "path/filepath"
@@ -22,7 +23,7 @@ const aggregatePIDChildren = 32
 type aggregatePIDObservation struct {
  Started int
  Denied bool
- Start, End int64
+ Start, End, DeniedAt int64
 }
 
 func TestAggregatePIDWorker(t *testing.T) {
@@ -46,7 +47,7 @@ func TestAggregatePIDWorker(t *testing.T) {
   c.Stdin,c.Stdout,c.Stderr=os.Stdin,os.Stdout,os.Stderr
   if err:=c.Start();err!=nil{
    if !errors.Is(err,syscall.EAGAIN){t.Fatalf("unexpected task creation failure: %v",err)}
-   obs.Denied=true;break
+   obs.Denied=true;obs.DeniedAt=time.Now().UnixNano();break
   }
   children=append(children,c)
  }
@@ -65,6 +66,21 @@ func TestAggregatePIDSupervisor(t *testing.T){
  exe,err:=os.Executable();if err!=nil{t.Fatal(err)}
  argv:=artexFixtureArgv(t,[]string{exe,"-test.run=^TestAggregatePIDWorker$","-test.v","--","aggregate-pid-worker",a[len(a)-3],a[len(a)-2],a[len(a)-1]})
  if err:=runGuardedAgent(argv);err!=nil{t.Fatal(err)}
+}
+
+// This synthetic essential service runs in the reserved sibling, not the
+// workload aggregate. Each heartbeat follows an observed successful exec.
+func TestAggregateReservedService(t *testing.T){
+ if os.Getenv("GAVEL_TEST_RESERVED_SERVICE")!="1"{t.Skip("synthetic service fixture")}
+ if os.Geteuid()!=421366{t.Fatal("unexpected service identity")}
+ raw,err:=os.ReadFile("/proc/self/cgroup");if err!=nil{t.Fatal(err)}
+ fmt.Printf("service-cgroup=%s",raw)
+ for i:=0;i<51;i++{
+  c:=exec.Command("/usr/bin/true")
+  if err:=c.Run();err!=nil{t.Fatalf("essential child creation: %v",err)}
+  fmt.Printf("service-heartbeat=%d\n",time.Now().UnixNano())
+  if i!=50{time.Sleep(100*time.Millisecond)}
+ }
 }
 
 func TestKernelAggregatePIDConcurrent(t *testing.T){
@@ -93,15 +109,35 @@ func TestKernelAggregatePIDConcurrent(t *testing.T){
  // all other security policy are unchanged across the two rounds.
  for _,mode:=range []string{"nonbinding","aggregate"}{
   t.Run(mode,func(t *testing.T){
-   cg,err:=os.MkdirTemp(parent,"gavel-aggregate-pid-");if err!=nil{t.Fatal(err)}
-   defer func(){if err:=os.Remove(cg);err!=nil{t.Errorf("aggregate cleanup: %v",err)}}()
+   envelope,err:=os.MkdirTemp(parent,"gavel-reserved-envelope-");if err!=nil{t.Fatal(err)}
+   defer func(){if err:=os.Remove(envelope);err!=nil{t.Errorf("envelope cleanup: %v",err)}}()
+   cg:=filepath.Join(envelope,"aggregate")
+   essential:=filepath.Join(envelope,"essential")
+   // Enable only a private synthetic envelope, never the host root.
+   put:=func(dir,name,value string){t.Helper();if err:=os.WriteFile(filepath.Join(dir,name),[]byte(value),0);err!=nil{t.Fatal(err)}}
+   put(envelope,"cgroup.subtree_control","+cpu +memory +pids")
+   for _,dir:=range []string{cg,essential}{
+    if err:=os.Mkdir(dir,0755);err!=nil{t.Fatal(err)}
+    defer func(){if err:=os.Remove(dir);err!=nil{t.Errorf("child cleanup: %v",err)}}()
+   }
    ceiling:=uint64(128);if mode=="aggregate"{ceiling=64}
-   p:=&aggregateParentPolicy{Path:cg,CPUMillicores:2000,MemoryBytes:320<<20,PidsMax:ceiling}
+   p:=&aggregateParentPolicy{Path:cg,CPUMillicores:2000,MemoryBytes:320<<20,PidsMax:ceiling,EssentialPath:essential,ReserveCPU:500,ReserveMemory:64<<20,ReservePids:32}
    write:=func(name,value string){t.Helper();if err:=os.WriteFile(filepath.Join(cg,name),[]byte(value),0);err!=nil{t.Fatal(err)}}
+   outer,service:=p.reserveLimits()
+   for _,item:=range []struct{dir string;limits []guardedLimit}{{envelope,outer},{essential,service}}{
+    for _,l:=range item.limits{put(item.dir,l.name,l.value)}
+    if _,err:=os.Stat(filepath.Join(item.dir,"cpu.max.burst"));err==nil{put(item.dir,"cpu.max.burst","0")}
+   }
    for _,l:=range p.limits(){write(l.name,l.value)}
    if _,err:=os.Stat(filepath.Join(cg,"cpu.max.burst"));err==nil{write("cpu.max.burst","0")}
    write("cgroup.subtree_control","+cpu +memory +pids")
    b:=&guardedResourceBudget{CPUMillicores:1000,MemoryBytes:128<<20,PidsMax:64}
+   if err:=p.verify(cg,b);err!=nil{t.Fatal(err)}
+   // An envelope that cannot leave the requested task reserve must deny
+   // admission. Restore only the synthetic fixture before starting work.
+   put(envelope,"pids.max",strconv.FormatUint(ceiling+31,10))
+   if err:=p.verify(cg,b);err==nil{t.Fatal("insufficient essential task capacity accepted")}
+   put(envelope,"pids.max",strconv.FormatUint(ceiling+32,10))
    if err:=p.verify(cg,b);err!=nil{t.Fatal(err)}
    contract,err:=json.Marshal(p);if err!=nil{t.Fatal(err)}
    ctx,cancel:=context.WithTimeout(context.Background(),12*time.Second);defer cancel()
@@ -123,9 +159,11 @@ func TestKernelAggregatePIDConcurrent(t *testing.T){
     label:=strconv.Itoa(i)
     go func(){out,err:=cmd.CombinedOutput();done<-result{label,out,err}}()
    }
-   svc:=exec.CommandContext(ctx,exe,"-test.run=^TestAggregateCPUService$","-test.v")
-   svc.Env=append(os.Environ(),"GAVEL_TEST_AGGREGATE_SERVICE=1")
-   svc.SysProcAttr=&syscall.SysProcAttr{Credential:&syscall.Credential{Uid:421366,Gid:421366}}
+   serviceFD,err:=os.Open(essential);if err!=nil{t.Fatal(err)}
+   defer serviceFD.Close()
+   svc:=exec.CommandContext(ctx,exe,"-test.run=^TestAggregateReservedService$","-test.v")
+   svc.Env=append(os.Environ(),"GAVEL_TEST_RESERVED_SERVICE=1","GOMAXPROCS=1")
+   svc.SysProcAttr=&syscall.SysProcAttr{UseCgroupFD:true,CgroupFD:int(serviceFD.Fd()),Credential:&syscall.Credential{Uid:421366,Gid:421366}}
    go func(){out,err:=svc.CombinedOutput();done<-result{"service",out,err}}()
    var ticks []int64
    for i:=0;i<3;i++{
@@ -133,7 +171,7 @@ func TestKernelAggregatePIDConcurrent(t *testing.T){
     if r.label=="service"{
      if r.err!=nil{t.Errorf("service: %v %s",r.err,r.out)}
      for _,line:=range strings.Split(string(r.out),"\n"){
-      if strings.HasPrefix(line,"service-cgroup=")&&strings.Contains(line,filepath.Base(cg)){t.Error("service inside aggregate")}
+      if strings.HasPrefix(line,"service-cgroup=")&&!strings.HasSuffix(line,"/"+filepath.Base(envelope)+"/essential"){t.Error("service outside reserved sibling")}
       if strings.HasPrefix(line,"service-heartbeat="){v,e:=strconv.ParseInt(strings.TrimPrefix(line,"service-heartbeat="),10,64);if e!=nil{t.Error(e)}else{ticks=append(ticks,v)}}
      }
      if !strings.Contains(string(r.out),"service-cgroup=0::"){t.Error("missing service cgroup evidence")}
@@ -170,6 +208,12 @@ func TestKernelAggregatePIDConcurrent(t *testing.T){
     if first.Denied||second.Denied||pids!=0{t.Fatalf("nonbinding control failed: %+v %+v events=%d",first,second,pids)}
    }else{
     if (!first.Denied&&!second.Denied)||pids==0||first.Started+second.Started>=2*aggregatePIDChildren{t.Fatalf("aggregate task limit not demonstrated: %+v %+v events=%d",first,second,pids)}
+    deniedAt:=first.DeniedAt
+    if deniedAt==0||(second.DeniedAt!=0&&second.DeniedAt<deniedAt){deniedAt=second.DeniedAt}
+    observed:=0
+    for _,tick:=range ticks{if tick>deniedAt&&tick<min(first.End,second.End){observed++}}
+    if deniedAt==0||observed==0{t.Fatal("no essential child completion while task pressure held")}
+    t.Logf("KERNEL PROOF: essential sibling completed %d process creations after aggregate rejection and before worker release",observed)
    }
    if err:=p.verify(cg,b);err!=nil{t.Fatal(err)}
    if mode=="aggregate"{
