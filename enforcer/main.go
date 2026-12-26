@@ -78,6 +78,13 @@ type LinuxRuntimeEvent struct {
 }
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "host-response" {
+		r, err := parseHostResponse(os.Args[2:]); if err != nil { log.Fatal(err) }
+		parent, ok := resolveLinuxCgroupPath(); if !ok { log.Fatal("response cgroup parent unavailable") }
+		if err := executeHostResponse(parent, r); err != nil { log.Fatalf("HOST RESPONSE NOT CONFIRMED: %v", err) }
+		log.Printf("HOST RESPONSE CONFIRMED: %s %s cgroup_id=%d", r.Action, r.Name, r.CgroupID)
+		return
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "host-denials" {
 		if len(os.Args) != 2 { log.Fatal("usage: gavel-enforcer host-denials") }
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
