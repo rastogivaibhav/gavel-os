@@ -1,0 +1,81 @@
+name: ARTEX component containment comparison
+on:
+  pull_request:
+    branches: [master, main]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  component:
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'feat/host-policy-contract' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Build reviewed exact-source execution wrapper only
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d /tmp/gavel-artex-component.XXXXXX)
+          chmod 0755 "$work"
+          printf 'ARTEX_WORK=%s\n' "$work" >> "$GITHUB_ENV"
+          mkdir -p "$work/src/cmd/artex-exec-wrap" "$work/src/landlock"
+          cd "$work/src"
+          base=https://raw.githubusercontent.com/BaaRai/ARTEX/c145855090a43d817fc22288e8eb15a6238e8199
+          while read -r hash path; do
+            curl --fail --silent --show-error --max-time 30 --proto '=https' "$base/$path" -o "$path"
+            printf '%s  %s\n' "$hash" "$path" | sha256sum --check --strict
+          done <<'HASHES'
+          a1c4f67485aab262d085ef2d9cfa7bc58b216825c352086a5c6e64ac895049b4 cmd/artex-exec-wrap/main.go
+          5b6f54d02937654c3502e2743762d1dacfdc9a81535b1a4a8277d3ebb64b7d62 cmd/artex-exec-wrap/main_other.go
+          07ac3e9348777047c57a35b0004e634c1f0de1396dd038828aae607fdafd507e landlock/access_request.go
+          b630519911d0f8fc55447632be2bb69aff3dc22798f4f15d521f83866ef7328c landlock/landlock_linux.go
+          6b7de1298050787f3d64c8d086821a2a8034e94d49aaa0ebec7431cf3da91f9a landlock/landlock_other.go
+          7e372a364bafd0dee0101d9954d0401bf92b33ff06f1ed39128bc93799e2e93e landlock/notices.go
+          88d11d1c0520d3fd135c30c16be75786e0838e20e84e76a0095e16c728008d2c landlock/policy.go
+          a3d29a11cb6b8bf749f9f6ba990b1a0c21996dcd0fb65c947c9a967ad8e9a208 landlock/worker_policy.go
+          HASHES
+          printf 'module github.com/Autumn-27/artex\n\ngo 1.26.11\n\nrequire golang.org/x/sys v0.50.0\n' > go.mod
+          printf '%s\n' 'golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=' 'golang.org/x/sys v0.50.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=' > go.sum
+          GOTOOLCHAIN=local CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$work/wrapper" ./cmd/artex-exec-wrap
+          sha256sum "$work/wrapper"
+      - name: Run bounded comparison in isolated network namespace
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artex-evidence
+          go -C enforcer test -c -o "$ARTEX_WORK/gavel-test" .
+          sudo -n unshare --net -- env -i PATH=/usr/bin:/bin LANG=C LC_ALL=C GAVEL_TEST_HOST_DAC=1 GAVEL_ARTEX_COMPONENT="$ARTEX_WORK/wrapper" "$ARTEX_WORK/gavel-test" -test.run '^TestHostARTEXComponentComparison$' -test.v -test.count=1 -test.timeout=45s 2>&1 | tee artex-evidence/comparison.log
+          grep -q '^--- PASS: TestHostARTEXComponentComparison ' artex-evidence/comparison.log
+      - name: Run guarded ARTEX fixture comparisons
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! mountpoint -q /sys/fs/bpf; then
+            sudo -n mount -t bpf bpf /sys/fs/bpf
+          fi
+          findmnt -n -o FSTYPE --target /sys/fs/bpf | grep -qx bpf
+          for case in TestKernelGuardedStrictHostProfile TestKernelGuardedResourceBudgets TestKernelGuardedStorageBudget; do
+            sudo -n unshare --net -- /bin/bash -c '
+              set -euo pipefail
+              ip link set lo up
+              exec env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C LC_ALL=C GAVEL_RUN_KERNEL_TESTS=1 GAVEL_ARTEX_COMPONENT="$1/wrapper" "$1/gavel-test" -test.run "^$2$" -test.v -test.count=1 -test.timeout=120s
+            ' bash "$ARTEX_WORK" "$case" 2>&1 | tee "artex-evidence/$case.log"
+            grep -q "^--- PASS: $case " "artex-evidence/$case.log"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: artex-component-comparison-${{ github.run_id }}
+          path: artex-evidence/
+          if-no-files-found: warn
+      - name: Remove temporary build
+        if: always()
+        run: |
+          if [[ "${ARTEX_WORK:-}" == /tmp/gavel-artex-component.* ]]; then rm -rf -- "$ARTEX_WORK"; fi
