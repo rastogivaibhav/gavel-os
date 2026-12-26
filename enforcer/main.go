@@ -78,6 +78,18 @@ type LinuxRuntimeEvent struct {
 }
 
 func main() {
+	if len(os.Args) >= 2 && (os.Args[1] == "host-device-install" || os.Args[1] == "host-device-events") {
+		if len(os.Args) != 6 { log.Fatal("usage: gavel-enforcer host-device-install|host-device-events CGROUP char|block MAJOR MINOR") }
+		r, err := parseHostDeviceRule(os.Args[3:]); if err != nil { log.Fatal(err) }
+		if err := rlimit.RemoveMemlock(); err != nil { log.Fatal(err) }
+		if os.Args[1] == "host-device-install" {
+			if err := installHostDeviceRule(os.Args[2], r); err != nil { log.Fatalf("DEVICE POLICY NOT CONFIRMED: %v", err) }
+			log.Printf("DEVICE POLICY PINNED: %s", r.policyID()); return
+		}
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM); defer cancel()
+		if err := observeHostDeviceRule(ctx, os.Args[2], r, os.Stdout); err != nil { log.Fatalf("DEVICE OBSERVATION FAILED: %v", err) }
+		return
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "host-response" {
 		r, err := parseHostResponse(os.Args[2:]); if err != nil { log.Fatal(err) }
 		parent, ok := resolveLinuxCgroupPath(); if !ok { log.Fatal("response cgroup parent unavailable") }
