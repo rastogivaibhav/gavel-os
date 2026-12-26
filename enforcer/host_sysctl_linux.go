@@ -4,7 +4,6 @@ package main
 
 import (
  "crypto/sha256"
- "encoding/binary"
  "fmt"
  "os"
  "path/filepath"
@@ -107,10 +106,13 @@ func verifyHostSysctlRule(cg,name string)error{
  p,err:=ebpf.NewProgramFromID(info.Program);if err!=nil{return err}
  defer p.Close()
  pi,err:=p.Info();if err!=nil{return err}
- // cilium/ebpf asm accepts concrete LittleEndian or BigEndian, not NativeEndian.
- var order binary.ByteOrder=binary.LittleEndian
- if binary.NativeEndian.Uint16([]byte{1,0})!=1{order=binary.BigEndian}
- tag,err:=hostSysctlInstructions(name).Tag(order);if err!=nil{return err}
- if pi.Tag!=tag||pi.Type!=ebpf.CGroupSysctl{return fmt.Errorf("sysctl program identity mismatch")}
+ // Compare against a freshly kernel-loaded, unattached reference program.
+ // Kernel tag generation may differ from userspace instruction serialization.
+ // Failure to load or inspect the reference is a verification failure.
+ expected,err:=ebpf.NewProgram(&ebpf.ProgramSpec{Name:"sysctl_deny",Type:ebpf.CGroupSysctl,AttachType:ebpf.AttachCGroupSysctl,License:"GPL",Instructions:hostSysctlInstructions(name)})
+ if err!=nil{return fmt.Errorf("load sysctl reference: %w",err)}
+ defer expected.Close()
+ ei,err:=expected.Info();if err!=nil{return err}
+ if pi.Tag==""||ei.Tag==""||pi.Tag!=ei.Tag||pi.Type!=ebpf.CGroupSysctl||ei.Type!=ebpf.CGroupSysctl{return fmt.Errorf("sysctl program identity mismatch: actual=%q expected=%q",pi.Tag,ei.Tag)}
  return nil
 }
