@@ -53,6 +53,22 @@ jobs:
           go -C enforcer test -c -o "$ARTEX_WORK/gavel-test" .
           sudo -n unshare --net -- env -i PATH=/usr/bin:/bin LANG=C LC_ALL=C GAVEL_TEST_HOST_DAC=1 GAVEL_ARTEX_COMPONENT="$ARTEX_WORK/wrapper" "$ARTEX_WORK/gavel-test" -test.run '^TestHostARTEXComponentComparison$' -test.v -test.count=1 -test.timeout=45s 2>&1 | tee artex-evidence/comparison.log
           grep -q '^--- PASS: TestHostARTEXComponentComparison ' artex-evidence/comparison.log
+      - name: Run guarded ARTEX fixture comparisons
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! mountpoint -q /sys/fs/bpf; then
+            sudo -n mount -t bpf bpf /sys/fs/bpf
+          fi
+          findmnt -n -o FSTYPE --target /sys/fs/bpf | grep -qx bpf
+          for case in TestKernelGuardedStrictHostProfile TestKernelGuardedResourceBudgets TestKernelGuardedStorageBudget; do
+            sudo -n unshare --net -- /bin/bash -c '
+              set -euo pipefail
+              ip link set lo up
+              exec env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C LC_ALL=C GAVEL_RUN_KERNEL_TESTS=1 GAVEL_ARTEX_COMPONENT="$1/wrapper" "$1/gavel-test" -test.run "^$2$" -test.v -test.count=1 -test.timeout=120s
+            ' bash "$ARTEX_WORK" "$case" 2>&1 | tee "artex-evidence/$case.log"
+            grep -q "^--- PASS: $case " "artex-evidence/$case.log"
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
