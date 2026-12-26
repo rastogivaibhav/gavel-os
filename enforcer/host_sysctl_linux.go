@@ -107,7 +107,10 @@ func verifyHostSysctlRule(cg,name string)error{
  p,err:=ebpf.NewProgramFromID(info.Program);if err!=nil{return err}
  defer p.Close()
  pi,err:=p.Info();if err!=nil{return err}
- tag,err:=hostSysctlInstructions(name).Tag(binary.NativeEndian);if err!=nil{return err}
+ // cilium/ebpf asm accepts concrete LittleEndian or BigEndian, not NativeEndian.
+ var order binary.ByteOrder=binary.LittleEndian
+ if binary.NativeEndian.Uint16([]byte{1,0})!=1{order=binary.BigEndian}
+ tag,err:=hostSysctlInstructions(name).Tag(order);if err!=nil{return err}
  if pi.Tag!=tag||pi.Type!=ebpf.CGroupSysctl{return fmt.Errorf("sysctl program identity mismatch")}
  return nil
 }
