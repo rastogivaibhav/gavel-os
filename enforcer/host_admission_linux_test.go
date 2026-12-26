@@ -13,6 +13,7 @@ import (
  "strings"
  "syscall"
  "testing"
+ "unsafe"
 
  "github.com/cilium/ebpf/rlimit"
  "golang.org/x/sys/unix"
@@ -25,6 +26,35 @@ func TestHostAdmissionValidation(t *testing.T){
   bad:=append([]string(nil),good...);bad[idx]="0"
   if _,err:=parseHostAdmission(bad);err==nil{t.Fatalf("invalid admission accepted: %v",bad)}
  }
+}
+
+// Valid, bounded syscall requests. A successful control closes every created
+// descriptor immediately. The protected process must get the configured
+// seccomp errno, not merely fail because the supplied arguments were invalid.
+func probeHostKernelOperations(t *testing.T, denied bool) {
+ t.Helper()
+ // BPF_MAP_CREATE: one-entry array of uint32 values, no program execution.
+ attr:=struct{MapType,KeySize,ValueSize,MaxEntries,MapFlags uint32}{2,4,4,1,0}
+ fd,_,bpfErr:=unix.Syscall(unix.SYS_BPF,0,uintptr(unsafe.Pointer(&attr)),unsafe.Sizeof(attr))
+ if bpfErr==0{unix.Close(int(fd))}
+ // A disabled per-thread software event; never collect another task's data.
+ perf:=unix.PerfEventAttr{Type:unix.PERF_TYPE_SOFTWARE,Config:unix.PERF_COUNT_SW_TASK_CLOCK,Bits:1}
+ perf.Size=uint32(unsafe.Sizeof(perf))
+ pfd,err:=unix.PerfEventOpen(&perf,0,-1,-1,unix.PERF_FLAG_FD_CLOEXEC)
+ if err==nil{unix.Close(pfd)}
+ // A valid no-op namespace operation, with no changes to the host.
+ _,_,nsErr:=unix.Syscall(unix.SYS_UNSHARE,0,0,0)
+ if denied{
+  if bpfErr!=unix.EACCES||!errors.Is(err,unix.EACCES)||nsErr!=unix.EACCES{
+   t.Fatalf("valid syscall denial mismatch: bpf=%v perf=%v unshare=%v",bpfErr,err,nsErr)
+  }
+ }else{
+  // Root in the authorized disposable VM is the positive capability control.
+  if bpfErr!=0||err!=nil||nsErr!=0{
+   t.Fatalf("positive kernel operation control unavailable: bpf=%v perf=%v unshare=%v",bpfErr,err,nsErr)
+  }
+ }
+ t.Logf("KERNEL PROOF: valid syscall probes denied=%t bpf=%v perf=%v unshare=%v",denied,bpfErr,err,nsErr)
 }
 
 func TestHostAdmissionProbe(t *testing.T){
@@ -56,7 +86,11 @@ func TestHostAdmissionProbe(t *testing.T){
   if mode=="deny"&&errno!=unix.EACCES{t.Fatalf("syscall %d: expected profile EACCES, got %v",nr,errno)}
   if mode=="allow"&&errno==unix.EACCES{t.Fatalf("control already returns profile marker for syscall %d",nr)}
  }
+ if mode=="descendant"{probeHostKernelOperations(t,true);return}
  if mode!="deny"{return}
+ probeHostKernelOperations(t,true)
+ child:=exec.Command(os.Args[0],"-test.run=^TestHostAdmissionProbe$","-test.v","--","host-admission-fixture","descendant",proof,inodeRaw)
+ if out,err:=child.CombinedOutput();err!=nil{t.Fatalf("descendant kernel operation denial: %v %s",err,out)}else{t.Logf("descendant evidence: %s",out)}
  if _,err:=os.ReadFile("/proc/sys/kernel/hostname");!errors.Is(err,syscall.EPERM){t.Fatalf("sysctl baseline: %v",err)}
  if fd,err:=unix.Open("/dev/zero",unix.O_RDONLY|unix.O_CLOEXEC,0);!errors.Is(err,syscall.EPERM){if err==nil{unix.Close(fd)};t.Fatalf("device baseline: %v",err)}
  if _,err:=os.ReadFile(filepath.Join(filepath.Dir(proof),"sysctl-alias"));!errors.Is(err,syscall.EPERM){t.Fatalf("sysctl alias baseline: %v",err)}
@@ -75,6 +109,7 @@ func TestKernelHostServiceAdmission(t *testing.T){
  if os.Getenv("GAVEL_RUN_KERNEL_TESTS")!="1"{t.Skip("authorized disposable VM only")}
  if os.Geteuid()!=0{t.Fatal("requires root")}
  if err:=rlimit.RemoveMemlock();err!=nil{t.Fatal(err)}
+ probeHostKernelOperations(t,false)
  slice:=fmt.Sprintf("gavelproof%d.slice",os.Getpid())
  // Allocate an isolated transient service-manager slice; do not alter
  // system.slice, user.slice or any global policy.
