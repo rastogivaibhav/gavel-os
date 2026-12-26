@@ -158,6 +158,14 @@ func TestKernelHostServiceAdmission(t *testing.T){
  if err:=rlimit.RemoveMemlock();err!=nil{t.Fatal(err)}
  probeHostKernelOperations(t,false)
  probeHostNamespaceTransition(t,false)
+ // systemd resolves service credentials through NSS, unlike direct clone.
+ // Provision a disposable, non-login fixture identity; never reuse an
+ // existing account or remove an account we did not create.
+ const fixture="gavel-admission-proof"
+ if out,err:=exec.Command("/usr/sbin/groupadd","--gid","421375",fixture).CombinedOutput();err!=nil{t.Fatalf("fixture group: %v %s",err,out)}
+ defer func(){if out,err:=exec.Command("/usr/sbin/groupdel",fixture).CombinedOutput();err!=nil{t.Errorf("fixture group cleanup: %v %s",err,out)}}()
+ if out,err:=exec.Command("/usr/sbin/useradd","--uid","421375","--gid","421375","--no-create-home","--no-log-init","--shell","/usr/sbin/nologin",fixture).CombinedOutput();err!=nil{t.Fatalf("fixture user: %v %s",err,out)}
+ defer func(){if out,err:=exec.Command("/usr/sbin/userdel",fixture).CombinedOutput();err!=nil{t.Errorf("fixture user cleanup: %v %s",err,out)}}()
  slice:=fmt.Sprintf("gavelproof%d.slice",os.Getpid())
  // Allocate an isolated transient service-manager slice; do not alter
  // system.slice, user.slice or any global policy.
@@ -222,7 +230,7 @@ func TestKernelHostServiceAdmission(t *testing.T){
  // Even a descriptor supplied to the systemd-run client must not reach
  // the independent service-manager-created workload.
  cmd.ExtraFiles=[]*os.File{inherited,inheritedDevice}
- if out,err:=cmd.CombinedOutput();err!=nil{t.Fatalf("service admission: %v %s",err,out)}
+ if out,err:=cmd.CombinedOutput();err!=nil{journal,_:=exec.Command("/usr/bin/journalctl","--no-pager","-n","40","-u",slice).CombinedOutput();t.Fatalf("service admission: %v %s journal=%s",err,out,journal)}
  raw,err:=os.ReadFile(proof);if err!=nil||!strings.HasPrefix(string(raw),"0::/"+slice+"/"){t.Fatalf("no protected hierarchy proof: %q %v",raw,err)}
  t.Log("KERNEL PROOF: independent systemd admission refused missing policies; BPF/perf/unshare/setns blocked by seccomp, device/sysctl denied, device/sysctl aliases denied, no inherited caller file/device descriptors, workload born in protected slice")
 }
