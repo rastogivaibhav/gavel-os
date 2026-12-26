@@ -115,14 +115,15 @@ func TestKernelGuardedResourceBudgets(t *testing.T) {
 	mountStorageFixture(t,mountRoot,421362)
 	root:=filepath.Join(mountRoot,"work")
 	exe,err:=os.Executable();if err!=nil{t.Fatal(err)}
-	argv:=func(mode string)[]string{return []string{exe,"-test.run=^TestGuardedResourcePayload$","-test.v","--","gavel-resource-probe",mode,filepath.Join(root,mode),exe}}
+	argv:=func(mode string)[]string{return artexFixtureArgv(t, []string{exe,"-test.run=^TestGuardedResourcePayload$","-test.v","--","gavel-resource-probe",mode,filepath.Join(root,mode),exe})}
 	marker:=func(mode string,want bool){
 		t.Helper()
 		data,err:=os.ReadFile(filepath.Join(root,mode))
 		if want{if err!=nil||string(data)!="ran"{t.Fatalf("marker %s: %q %v",mode,data,err)}}else if !os.IsNotExist(err){t.Fatalf("unexpected marker %s: %v",mode,err)}
 	}
 	for _,mode:=range []string{"pids-control","memory-control"}{
-		cmd:=exec.Command(exe,argv(mode)[1:]...)
+		controlArgs:=argv(mode)
+		cmd:=exec.Command(controlArgs[0],controlArgs[1:]...)
 		cmd.SysProcAttr=&syscall.SysProcAttr{Credential:&syscall.Credential{Uid:421362,Gid:421362}}
 		if out,err:=cmd.CombinedOutput();err!=nil{t.Fatalf("positive control %s: %v %s",mode,err,out)}
 		marker(mode,true)
@@ -132,6 +133,7 @@ func TestKernelGuardedResourceBudgets(t *testing.T) {
 		if _,err:=os.Stat(path);err!=nil{continue}
 		read=append(read,path);if path!="/etc/ld.so.cache"{execute=append(execute,path)}
 	}
+	read,execute=artexFixturePaths(t,read,execute)
 	raw,err:=json.Marshal(guardedFilesystemPolicy{Read:read,Write:[]string{root},Execute:execute});if err!=nil{t.Fatal(err)}
 	for _,key:=range []string{"GAVEL_MACHINE_KEY","GAVEL_POLICY_AUTHORITY","GAVEL_BLOCKED_IPS","GAVEL_BLOCKED_IPV6","GAVEL_MONITORED_PIDS","GAVEL_PROXY_IPV4","GAVEL_PROXY_PORT"}{t.Setenv(key,"")}
 	t.Setenv("GAVEL_AGENT_UID","421362")
