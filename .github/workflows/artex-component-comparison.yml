@@ -29,7 +29,7 @@ jobs:
           cd "$work/src"
           base=https://raw.githubusercontent.com/BaaRai/ARTEX/c145855090a43d817fc22288e8eb15a6238e8199
           while read -r hash path; do
-            curl --fail --silent --show-error --max-time 30 --proto '=https' "$base/$path" -o "$path"
+            curl --fail --silent --show-error --retry 3 --retry-delay 2 --retry-max-time 60 --max-time 30 --proto '=https' "$base/$path" -o "$path"
             printf '%s  %s\n' "$hash" "$path" | sha256sum --check --strict
           done <<'HASHES'
           a1c4f67485aab262d085ef2d9cfa7bc58b216825c352086a5c6e64ac895049b4 cmd/artex-exec-wrap/main.go
@@ -63,7 +63,7 @@ jobs:
           findmnt -n -o FSTYPE --target /sys/fs/bpf | grep -qx bpf
           cases=(TestKernelGuardedStrictHostProfile TestKernelGuardedResourceBudgets TestKernelGuardedStorageBudget)
           if [[ "$GITHUB_HEAD_REF" == "feat/mhrp-01-aggregate" ]]; then
-            cases+=(TestKernelAggregateCPUConcurrent TestKernelAggregateMemoryConcurrent)
+            cases+=(TestKernelAggregateCPUConcurrent TestKernelAggregateMemoryConcurrent TestKernelAggregatePIDConcurrent)
           fi
           for case in "${cases[@]}"; do
             sudo -n unshare --net -- /bin/bash -c '
