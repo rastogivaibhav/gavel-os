@@ -48,6 +48,8 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	if err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: host profile: %w", err)
 	}
+	aggregate, err := aggregateParentFromEnv(strict)
+	if err != nil { return fmt.Errorf("SECURITY BLOCKER: aggregate parent contract: %w",err) }
 	budget, err := guardedResourceBudgetFromEnv(strict)
 	if err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: resource budget: %w", err)
@@ -124,6 +126,7 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	if err := validateGuardedCgroup(preflight.CgroupPath); err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: untrusted cgroup parent: %w", err)
 	}
+	if err := aggregate.verify(preflight.CgroupPath,budget); err != nil { return fmt.Errorf("SECURITY BLOCKER: aggregate parent: %w",err) }
 	cg, err := os.MkdirTemp(preflight.CgroupPath, "gavel-agent-")
 	if err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: cannot create dedicated child cgroup: %w", err)
@@ -260,6 +263,7 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	}
 	if strict {
 		if err:=verifyGuardedStorage(budget,uid,gid,fsArgs);err!=nil{return fmt.Errorf("SECURITY BLOCKER: pre-spawn storage budget: %w",err)}
+		if err := aggregate.verify(preflight.CgroupPath,budget); err != nil { return fmt.Errorf("SECURITY BLOCKER: pre-spawn aggregate parent: %w",err) }
 		if err := verifyGuardedResourceBudget(cg, budget); err != nil {
 			return fmt.Errorf("SECURITY BLOCKER: pre-spawn resource budget: %w", err)
 		}
