@@ -9,6 +9,7 @@ import (
  "os"
  "os/exec"
  "path/filepath"
+ "runtime"
  "strconv"
  "strings"
  "syscall"
@@ -57,6 +58,45 @@ func probeHostKernelOperations(t *testing.T, denied bool) {
  t.Logf("KERNEL PROOF: valid syscall probes denied=%t bpf=%v perf=%v unshare=%v",denied,bpfErr,err,nsErr)
 }
 
+// Use an isolated thread-local UTS namespace. Never change hostname or
+// other namespace contents. Confirm inode transition and restoration.
+func probeHostNamespaceTransition(t *testing.T, denied bool) {
+ t.Helper()
+ runtime.LockOSThread()
+ restored:=true
+ defer func(){if restored{runtime.UnlockOSThread()}}()
+ const ns="/proc/thread-self/ns/uts"
+ original,err:=unix.Open(ns,unix.O_RDONLY|unix.O_CLOEXEC,0)
+ if err!=nil{t.Fatal(err)}
+ defer unix.Close(original)
+ var before,after unix.Stat_t
+ if err:=unix.Fstat(original,&before);err!=nil{t.Fatal(err)}
+ err=unix.Unshare(unix.CLONE_NEWUTS)
+ if denied{
+  if err==nil{restored=false;t.Fatal("unexpected UTS namespace creation")}
+  if !errors.Is(err,unix.EACCES){t.Fatalf("UTS creation expected policy EACCES: %v",err)}
+  if err:=unix.Setns(original,unix.CLONE_NEWUTS);!errors.Is(err,unix.EACCES){t.Fatalf("setns with valid UTS descriptor expected policy EACCES: %v",err)}
+  if err:=unix.Stat(ns,&after);err!=nil||before.Ino!=after.Ino||before.Dev!=after.Dev{t.Fatalf("denied namespace identity changed: %v",err)}
+  t.Logf("KERNEL PROOF: UTS creation and valid-descriptor setns denied; unchanged inode=%d",before.Ino)
+  return
+ }
+ if err!=nil{t.Fatalf("positive UTS creation control: %v",err)}
+ restored=false
+ // Restore even when an intervening assertion fails. If restoration fails,
+ // leave this thread locked so the Go runtime discards it on goroutine exit.
+ defer func(){
+  if !restored{
+   if err:=unix.Setns(original,unix.CLONE_NEWUTS);err!=nil{t.Errorf("UTS cleanup: %v",err)}else{restored=true}
+  }
+ }()
+ if err:=unix.Stat(ns,&after);err!=nil||before.Ino==after.Ino&&before.Dev==after.Dev{t.Fatalf("positive UTS identity did not change: %v",err)}
+ created:=after.Ino
+ if err:=unix.Setns(original,unix.CLONE_NEWUTS);err!=nil{t.Fatalf("positive setns control: %v",err)}
+ restored=true
+ if err:=unix.Stat(ns,&after);err!=nil||before.Ino!=after.Ino||before.Dev!=after.Dev{t.Fatalf("original UTS identity not restored: %v",err)}
+ t.Logf("KERNEL PROOF: UTS inode %d -> %d -> %d",before.Ino,created,after.Ino)
+}
+
 func TestHostAdmissionProbe(t *testing.T){
  a:=os.Args
  if len(a)<5||a[len(a)-4]!="host-admission-fixture"{t.Skip("synthetic fixture")}
@@ -86,11 +126,14 @@ func TestHostAdmissionProbe(t *testing.T){
   if mode=="deny"&&errno!=unix.EACCES{t.Fatalf("syscall %d: expected profile EACCES, got %v",nr,errno)}
   if mode=="allow"&&errno==unix.EACCES{t.Fatalf("control already returns profile marker for syscall %d",nr)}
  }
- if mode=="descendant"{probeHostKernelOperations(t,true);return}
- if mode!="deny"{return}
+ if mode=="descendant"{probeHostKernelOperations(t,true);probeHostNamespaceTransition(t,true);return}
+ if mode!="deny"&&mode!="direct"{return}
+ if mode=="deny"{
  probeHostKernelOperations(t,true)
+ probeHostNamespaceTransition(t,true)
  child:=exec.Command(os.Args[0],"-test.run=^TestHostAdmissionProbe$","-test.v","--","host-admission-fixture","descendant",proof,inodeRaw)
  if out,err:=child.CombinedOutput();err!=nil{t.Fatalf("descendant kernel operation denial: %v %s",err,out)}else{t.Logf("descendant evidence: %s",out)}
+ }
  if _,err:=os.ReadFile("/proc/sys/kernel/hostname");!errors.Is(err,syscall.EPERM){t.Fatalf("sysctl baseline: %v",err)}
  if fd,err:=unix.Open("/dev/zero",unix.O_RDONLY|unix.O_CLOEXEC,0);!errors.Is(err,syscall.EPERM){if err==nil{unix.Close(fd)};t.Fatalf("device baseline: %v",err)}
  if _,err:=os.ReadFile(filepath.Join(filepath.Dir(proof),"sysctl-alias"));!errors.Is(err,syscall.EPERM){t.Fatalf("sysctl alias baseline: %v",err)}
@@ -98,8 +141,10 @@ func TestHostAdmissionProbe(t *testing.T){
  if data,err:=os.ReadFile("/proc/sys/kernel/osrelease");err!=nil||len(data)==0{t.Fatalf("allowed kernel read: %v",err)}
  if fd,err:=unix.Open("/dev/null",unix.O_RDONLY|unix.O_CLOEXEC,0);err!=nil{t.Fatal(err)}else{unix.Close(fd)}
  status,err:=os.ReadFile("/proc/self/status");if err!=nil{t.Fatal(err)}
+ if mode=="deny"{
  for _,key:=range []string{"CapEff:\t0000000000000000","CapBnd:\t0000000000000000","NoNewPrivs:\t1","Seccomp:\t2"}{
   if !strings.Contains(string(status),key){t.Fatalf("missing kernel state: %s",key)}
+ }
  }
  cg,err:=os.ReadFile("/proc/self/cgroup");if err!=nil{t.Fatal(err)}
  if err:=os.WriteFile(proof,cg,0600);err!=nil{t.Fatal(err)}
@@ -110,6 +155,7 @@ func TestKernelHostServiceAdmission(t *testing.T){
  if os.Geteuid()!=0{t.Fatal("requires root")}
  if err:=rlimit.RemoveMemlock();err!=nil{t.Fatal(err)}
  probeHostKernelOperations(t,false)
+ probeHostNamespaceTransition(t,false)
  slice:=fmt.Sprintf("gavelproof%d.slice",os.Getpid())
  // Allocate an isolated transient service-manager slice; do not alter
  // system.slice, user.slice or any global policy.
@@ -155,6 +201,21 @@ func TestKernelHostServiceAdmission(t *testing.T){
  if err:=installHostSysctlRule(cg,r.Sysctl);err!=nil{t.Fatal(err)}
  pin,_,err:=hostSysctlPin(cg,r.Sysctl);if err!=nil{t.Fatal(err)}
  defer func(){if err:=os.Remove(pin);err!=nil{t.Error(err)}}()
+ // Direct clone into a protected child cgroup, without systemd-run or the
+ // guarded launcher. The inherited cgroup hooks must deny device/sysctl
+ // access regardless of how the workload was launched.
+ direct,err:=os.MkdirTemp(cg,"direct-proof-");if err!=nil{t.Fatal(err)}
+ defer func(){if err:=os.Remove(direct);err!=nil{t.Error(err)}}()
+ directFD,err:=os.Open(direct);if err!=nil{t.Fatal(err)}
+ defer directFD.Close()
+ da:=argv("direct")
+ dc:=exec.Command(da[0],da[1:]...)
+ dc.SysProcAttr=&syscall.SysProcAttr{Credential:&syscall.Credential{Uid:421375,Gid:421375,Groups:[]uint32{}},UseCgroupFD:true,CgroupFD:int(directFD.Fd())}
+ if out,err:=dc.CombinedOutput();err!=nil{t.Fatalf("direct cgroup admission: %v %s",err,out)}
+ directProof,err:=os.ReadFile(proof)
+ if err!=nil||strings.TrimSpace(string(directProof))!="0::/"+slice+"/"+filepath.Base(direct){t.Fatalf("direct hierarchy proof: %q %v",directProof,err)}
+ if err:=os.Remove(proof);err!=nil{t.Fatal(err)}
+ t.Log("KERNEL PROOF: direct unregistered clone inherited device/sysctl denial without systemd admission")
  cmd,err:=hostAdmissionCommand(r);if err!=nil{t.Fatal(err)}
  // Even a descriptor supplied to the systemd-run client must not reach
  // the independent service-manager-created workload.
