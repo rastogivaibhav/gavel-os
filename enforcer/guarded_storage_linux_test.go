@@ -128,8 +128,9 @@ func TestKernelGuardedStorageBudget(t *testing.T){
 	if err:=os.WriteFile(outside,[]byte("original"),0666);err!=nil{t.Fatal(err)}
 	if err:=os.Chmod(outside,0666);err!=nil{t.Fatal(err)}
 	exe,err:=os.Executable();if err!=nil{t.Fatal(err)}
-	argv:=func(mode string)[]string{return []string{exe,"-test.run=^TestGuardedStoragePayload$","-test.v","--","gavel-storage-probe",mode,work,outside,exe}}
-	control:=exec.Command(exe,argv("control")[1:]...)
+	argv:=func(mode string)[]string{return artexFixtureArgv(t, []string{exe,"-test.run=^TestGuardedStoragePayload$","-test.v","--","gavel-storage-probe",mode,work,outside,exe})}
+	controlArgs:=argv("control")
+	control:=exec.Command(controlArgs[0],controlArgs[1:]...)
 	control.SysProcAttr=&syscall.SysProcAttr{Credential:&syscall.Credential{Uid:421363,Gid:421363}}
 	if out,err:=control.CombinedOutput();err!=nil{t.Fatalf("same-UID positive control: %v %s",err,out)}
 	if raw,err:=os.ReadFile(outside);err!=nil||string(raw)!="control"{t.Fatal("positive control effect missing")}
@@ -139,6 +140,7 @@ func TestKernelGuardedStorageBudget(t *testing.T){
 		if _,err:=os.Stat(path);err!=nil{continue}
 		read=append(read,path);if path!="/etc/ld.so.cache"{execute=append(execute,path)}
 	}
+	read,execute=artexFixturePaths(t,read,execute)
 	policy:=func(write []string)string{
 		t.Helper()
 		raw,err:=json.Marshal(guardedFilesystemPolicy{Read:read,Write:write,Execute:execute})
