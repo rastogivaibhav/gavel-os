@@ -46,7 +46,7 @@ func probeHostKernelOperations(t *testing.T, denied bool) {
  // A valid no-op namespace operation, with no changes to the host.
  _,_,nsErr:=unix.Syscall(unix.SYS_UNSHARE,0,0,0)
  if denied{
-  if bpfErr!=unix.EACCES||!errors.Is(err,unix.EACCES)||nsErr!=unix.EACCES{
+  if bpfErr!=hostAdmissionFilterErrno||!errors.Is(err,hostAdmissionFilterErrno)||nsErr!=hostAdmissionFilterErrno{
    t.Fatalf("valid syscall denial mismatch: bpf=%v perf=%v unshare=%v",bpfErr,err,nsErr)
   }
  }else{
@@ -74,8 +74,8 @@ func probeHostNamespaceTransition(t *testing.T, denied bool) {
  err=unix.Unshare(unix.CLONE_NEWUTS)
  if denied{
   if err==nil{restored=false;t.Fatal("unexpected UTS namespace creation")}
-  if !errors.Is(err,unix.EACCES){t.Fatalf("UTS creation expected policy EACCES: %v",err)}
-  if err:=unix.Setns(original,unix.CLONE_NEWUTS);!errors.Is(err,unix.EACCES){t.Fatalf("setns with valid UTS descriptor expected policy EACCES: %v",err)}
+  if !errors.Is(err,hostAdmissionFilterErrno)&&!errors.Is(err,unix.EPERM){t.Fatalf("UTS creation expected policy denial: %v",err)}
+  if err:=unix.Setns(original,unix.CLONE_NEWUTS);!errors.Is(err,hostAdmissionFilterErrno)&&!errors.Is(err,unix.EPERM){t.Fatalf("setns with valid UTS descriptor expected policy denial: %v",err)}
   if err:=unix.Stat(ns,&after);err!=nil||before.Ino!=after.Ino||before.Dev!=after.Dev{t.Fatalf("denied namespace identity changed: %v",err)}
   t.Logf("KERNEL PROOF: UTS creation and valid-descriptor setns denied; unchanged inode=%d",before.Ino)
   return
@@ -120,11 +120,13 @@ func TestHostAdmissionProbe(t *testing.T){
  }
  if inherited||inheritedDevice{t.Fatal("caller file/device descriptor leaked into service")}
  // Harmless invalid arguments: do not create BPF objects, perf events or
- // namespaces in the control. EACCES is the explicit seccomp marker.
- for _,nr:=range []uintptr{unix.SYS_BPF,unix.SYS_PERF_EVENT_OPEN,unix.SYS_UNSHARE,unix.SYS_SETNS}{
+ // namespaces in the control. EUCLEAN is the explicit seccomp marker.
+ // Namespace calls are tested separately with valid arguments because
+ // RestrictNamespaces can independently return EPERM.
+ for _,nr:=range []uintptr{unix.SYS_BPF,unix.SYS_PERF_EVENT_OPEN}{
   _,_,errno:=unix.Syscall6(nr,^uintptr(0),0,0,0,0,0)
-  if mode=="deny"&&errno!=unix.EACCES{t.Fatalf("syscall %d: expected profile EACCES, got %v",nr,errno)}
-  if mode=="allow"&&errno==unix.EACCES{t.Fatalf("control already returns profile marker for syscall %d",nr)}
+  if mode=="deny"&&errno!=hostAdmissionFilterErrno{t.Fatalf("syscall %d: expected profile EUCLEAN, got %v",nr,errno)}
+  if mode=="allow"&&errno==hostAdmissionFilterErrno{t.Fatalf("control already returns profile marker for syscall %d",nr)}
  }
  if mode=="descendant"{probeHostKernelOperations(t,true);probeHostNamespaceTransition(t,true);return}
  if mode!="deny"&&mode!="direct"{return}

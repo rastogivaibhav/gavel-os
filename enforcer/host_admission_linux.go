@@ -17,6 +17,10 @@ import (
 // A separate systemd-managed admission path. This does not make arbitrary
 // host execs mandatory: trusted host provisioning must route the workloads
 // covered by this contract through the designated service manager.
+// Distinct errno for the explicit syscall filter: ordinary kernel DAC and
+// perf_event_paranoid can already produce EACCES without this policy.
+const hostAdmissionFilterErrno=unix.EUCLEAN
+
 var hostAdmissionSlice=regexp.MustCompile(`^gavel[a-zA-Z0-9]{1,64}\.slice$`)
 
 type hostAdmissionRequest struct{
@@ -84,7 +88,7 @@ func hostAdmissionCommand(r hostAdmissionRequest)(*exec.Cmd,error){
   "--property=Delegate=no",
   "--property=RestrictNamespaces=yes",
   "--property=SystemCallFilter=~bpf perf_event_open unshare setns",
-  "--property=SystemCallErrorNumber=EACCES",
+  "--property=SystemCallErrorNumber=EUCLEAN",
   "--property=StandardInput=null",
   "--property=StandardOutput=journal",
   "--property=StandardError=journal",
