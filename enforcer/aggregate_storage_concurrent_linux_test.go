@@ -87,6 +87,9 @@ func TestKernelAggregateStorageConcurrent(t *testing.T){
  provisionReservedFixture(t,parent,p)
  pool,err:=os.MkdirTemp("/mnt","gavel-concurrent-pool-");if err!=nil{t.Fatal(err)}
  t.Cleanup(func(){if err:=os.Remove(pool);err!=nil{t.Error(err)}})
+ // Permit traversal to independently UID-restricted work directories.
+ // The inventory remains root-owned and non-writable to workloads.
+ if err:=os.Chmod(pool,0755);err!=nil{t.Fatal(err)}
  p.StoragePool=pool;p.StoragePoolBytes=16<<20;p.StoragePoolInodes=256
  roots:=[]string{filepath.Join(pool,"a"),filepath.Join(pool,"b")}
  for i,root:=range roots{
