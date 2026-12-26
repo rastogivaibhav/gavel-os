@@ -78,13 +78,18 @@ func TestAggregateReservedService(t *testing.T){
  raw,err:=os.ReadFile("/proc/self/cgroup");if err!=nil{t.Fatal(err)}
  fmt.Printf("service-cgroup=%s",raw)
  pressure:=os.Getenv("GAVEL_TEST_PRESSURE")
- var file,key string
+ var key string
  switch pressure{
- case "cpu":file,key="cpu.stat","nr_throttled"
- case "memory":file,key="memory.events.local","oom"
- case "pids":file,key="pids.events","max"
+ case "cpu":key="nr_throttled"
+ case "memory":key="oom"
+ case "pids":key="max"
  default:t.Fatal("invalid pressure mode")
  }
+ counterFD:=os.NewFile(3,"pressure-counter")
+ memoryFD:=os.NewFile(4,"essential-memory-current")
+ defer counterFD.Close();defer memoryFD.Close()
+ // Do not propagate even read-only fixture telemetry to spawned children.
+ syscall.CloseOnExec(3);syscall.CloseOnExec(4)
  data,err:=unix.Mmap(-1,0,24<<20,unix.PROT_READ|unix.PROT_WRITE,unix.MAP_PRIVATE|unix.MAP_ANONYMOUS);if err!=nil{t.Fatal(err)}
  defer unix.Munmap(data)
  for i:=0;i<len(data);i+=os.Getpagesize(){data[i]=0x5a}
@@ -94,8 +99,9 @@ func TestAggregateReservedService(t *testing.T){
   for j:=0;j<len(data);j+=os.Getpagesize(){if data[j]!=0x5a{t.Fatal("essential memory sentinel changed")}}
   runtime.KeepAlive(data)
   tick:=time.Now().UnixNano()
-  count,e:=fixtureReserveCounter(os.Getenv("GAVEL_TEST_AGGREGATE_PATH"),file,key);if e!=nil{t.Fatal(e)}
-  raw,e:=os.ReadFile(filepath.Join(os.Getenv("GAVEL_TEST_ESSENTIAL_PATH"),"memory.current"));if e!=nil{t.Fatal(e)}
+  raw,e:=readReserveTelemetry(counterFD);if e!=nil{t.Fatal(e)}
+  count,e:=parseReserveCounter(raw,key);if e!=nil{t.Fatal(e)}
+  raw,e=readReserveTelemetry(memoryFD);if e!=nil{t.Fatal(e)}
   charged,e:=strconv.ParseUint(strings.TrimSpace(string(raw)),10,64);if e!=nil||charged<24<<20{t.Fatalf("essential charge missing: %q %v",raw,e)}
   fmt.Printf("service-observation=%d %d %d\n",tick,count,charged)
   fmt.Printf("service-heartbeat=%d\n",tick)

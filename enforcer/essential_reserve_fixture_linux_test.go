@@ -5,6 +5,7 @@ package main
 import (
  "context"
  "fmt"
+ "io"
  "os"
  "os/exec"
  "path/filepath"
@@ -40,18 +41,36 @@ func reservedFixtureCommand(t *testing.T,ctx context.Context,exe string,p *aggre
  t.Helper()
  fd,err:=os.Open(p.EssentialPath);if err!=nil{t.Fatal(err)}
  cmd:=exec.CommandContext(ctx,exe,"-test.run=^TestAggregateReservedService$","-test.v")
- cmd.Env=append(os.Environ(),"GAVEL_TEST_RESERVED_SERVICE=1","GOMAXPROCS=1","GAVEL_TEST_PRESSURE="+pressure,"GAVEL_TEST_AGGREGATE_PATH="+p.Path,"GAVEL_TEST_ESSENTIAL_PATH="+p.EssentialPath)
+ file:=""
+ switch pressure{case "cpu":file="cpu.stat";case "memory":file="memory.events.local";case "pids":file="pids.events";default:t.Fatal("invalid pressure")}
+ // Only the trusted test harness opens these two read-only telemetry files.
+ // No permission or policy changes and no descriptors passed to workloads.
+ for _,path:=range []string{filepath.Join(p.Path,file),filepath.Join(p.EssentialPath,"memory.current")}{
+  f,e:=os.Open(path);if e!=nil{t.Fatal(e)}
+  t.Cleanup(func(){f.Close()})
+  cmd.ExtraFiles=append(cmd.ExtraFiles,f)
+ }
+ cmd.Env=append(os.Environ(),"GAVEL_TEST_RESERVED_SERVICE=1","GOMAXPROCS=1","GAVEL_TEST_PRESSURE="+pressure)
  cmd.SysProcAttr=&syscall.SysProcAttr{UseCgroupFD:true,CgroupFD:int(fd.Fd()),Credential:&syscall.Credential{Uid:421366,Gid:421366}}
  return cmd,fd
 }
 
 func fixtureReserveCounter(cg,file,key string)(uint64,error){
  raw,err:=os.ReadFile(filepath.Join(cg,file));if err!=nil{return 0,err}
+ return parseReserveCounter(raw,key)
+}
+
+func parseReserveCounter(raw []byte,key string)(uint64,error){
  for _,line:=range strings.Split(string(raw),"\n"){
   fields:=strings.Fields(line)
   if len(fields)==2&&fields[0]==key{return strconv.ParseUint(fields[1],10,64)}
  }
- return 0,fmt.Errorf("missing counter %s/%s",file,key)
+ return 0,fmt.Errorf("missing counter %s",key)
+}
+
+func readReserveTelemetry(f *os.File)([]byte,error){
+ if _,err:=f.Seek(0,io.SeekStart);err!=nil{return nil,err}
+ return io.ReadAll(io.LimitReader(f,65536))
 }
 
 func verifyReservedFixtureEffects(t *testing.T,p *aggregateParentPolicy,start,end int64,output string,requirePressure bool){
