@@ -55,7 +55,7 @@ func TestKernelHostBlockDevicePolicy(t *testing.T){
  if err!=nil{t.Fatalf("disposable read-only loop unavailable: %v %s",err,out)}
  device:=strings.TrimSpace(string(out))
  if !regexp.MustCompile(`^/dev/loop[0-9]+$`).MatchString(device){t.Fatalf("unexpected allocated loop name: %q",device)}
- defer func(){if out,err:=exec.Command("losetup","--detach","--",device).CombinedOutput();err!=nil{t.Errorf("loop cleanup: %v %s",err,out)}}()
+ defer func(){if out,err:=exec.Command("losetup","--detach",device).CombinedOutput();err!=nil{t.Errorf("loop cleanup: %v %s",err,out)}}()
  // Validate backing identity and read-only status before creating any alias.
  raw,err:=os.ReadFile(filepath.Join("/sys/class/block",filepath.Base(device),"loop/backing_file"))
  if err!=nil||strings.TrimSpace(string(raw))!=backing{t.Fatalf("loop backing identity mismatch: %q %v",raw,err)}
