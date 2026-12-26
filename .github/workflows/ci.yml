@@ -204,24 +204,9 @@ jobs:
           binary="$(mktemp /tmp/gavel-dac-test.XXXXXX)"
           trap 'rm -f "$binary"' EXIT
           go -C enforcer test -c -o "$binary" .
-          sudo -n env GAVEL_TEST_HOST_DAC=1 "$binary" -test.run '^(TestHostResourceDACBaseline|TestProtectedHostFileCreation) -test.v -test.count=1 -test.timeout=30s 2>&1 | tee kernel-evidence/host-dac.log
+          sudo -n env GAVEL_TEST_HOST_DAC=1 "$binary" -test.run '^(TestHostResourceDACBaseline|TestProtectedHostFileCreation)$' -test.v -test.count=1 -test.timeout=30s 2>&1 | tee kernel-evidence/host-dac.log
           grep -q '^--- PASS: TestHostResourceDACBaseline ' kernel-evidence/host-dac.log
           grep -q '^--- PASS: TestProtectedHostFileCreation ' kernel-evidence/host-dac.log
-      - name: Execute systemd startup dependency proof
-        run: |
-          set -o pipefail
-          go -C enforcer build -o /tmp/gavel-ci-systemd-enforcer .
-          sudo -n bash scripts/systemd_startup_proof.sh --isolated-vm /tmp/gavel-ci-systemd-enforcer 2>&1 | tee kernel-evidence/systemd-startup.log
-      - name: Upload kernel evidence (including failed runs)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: kernel-security-evidence-${{ github.run_id }}-${{ github.run_attempt }}
-          path: kernel-evidence/
-          if-no-files-found: error
-          retention-days: 30
- -test.v -test.count=1 -test.timeout=30s 2>&1 | tee kernel-evidence/host-dac.log
-          grep -q '^--- PASS: TestHostResourceDACBaseline ' kernel-evidence/host-dac.log
       - name: Execute systemd startup dependency proof
         run: |
           set -o pipefail
