@@ -41,6 +41,9 @@ func TestAggregatePIDWorker(t *testing.T) {
  defer cleanup()
  for i:=0;i<aggregatePIDChildren;i++{
   c:=exec.Command("/usr/bin/sleep","4")
+  // Reuse the guarded launcher-provided descriptors. Nil streams make
+  // os/exec open /dev/null, which the isolated filesystem denies.
+  c.Stdin,c.Stdout,c.Stderr=os.Stdin,os.Stdout,os.Stderr
   if err:=c.Start();err!=nil{
    if !errors.Is(err,syscall.EAGAIN){t.Fatalf("unexpected task creation failure: %v",err)}
    obs.Denied=true;break
