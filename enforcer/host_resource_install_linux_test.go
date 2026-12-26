@@ -36,8 +36,17 @@ func TestProtectedHostFileCreation(t *testing.T) {
   return cmd.CombinedOutput()
  }
  if out,err:=run("resource");err==nil{t.Fatalf("unauthorized read: %q",out)}
+ write:=func(name string) error {
+  cmd:=exec.Command("/bin/sh","-c","printf changed > \"$1\"","sh",filepath.Join(dir,name))
+  cmd.SysProcAttr=&syscall.SysProcAttr{Credential:&syscall.Credential{Uid:65534,Gid:65534,Groups:[]uint32{}}}
+  return cmd.Run()
+ }
+ if err:=write("resource");err==nil{t.Fatal("unauthorized write succeeded")}
  if err=os.WriteFile(filepath.Join(dir,"public"),[]byte("public"),0644);err!=nil{t.Fatal(err)}
  if out,err:=run("public");err!=nil||string(out)!="public"{t.Fatalf("positive control: %q %v",out,err)}
+ if err=os.Chmod(filepath.Join(dir,"public"),0666);err!=nil{t.Fatal(err)}
+ if err=write("public");err!=nil{t.Fatalf("write positive control: %v",err)}
+ if data,err:=os.ReadFile(filepath.Join(dir,"public"));err!=nil||string(data)!="changed"{t.Fatalf("write positive control readback: %q %v",data,err)}
  if data,err:=os.ReadFile(path);err!=nil||string(data)!="synthetic"{t.Fatalf("trusted control: %q %v",data,err)}
  if err=os.Chmod(dir,0777);err!=nil{t.Fatal(err)}
  if other,err:=createProtectedHostFile(fd,"unsafe");err==nil{other.Close();t.Fatal("accepted writable parent")}
