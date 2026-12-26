@@ -162,10 +162,22 @@ func TestKernelHostServiceAdmission(t *testing.T){
  // Provision a disposable, non-login fixture identity; never reuse an
  // existing account or remove an account we did not create.
  const fixture="gavel-admission-proof"
+ for _,db:=range []string{"passwd","group"}{
+  present,err:=admissionFixtureIdentityPresent(db,fixture,"421375",admissionFixtureLookup)
+  if err!=nil||present{t.Fatalf("fixture identity must be absent before provisioning (%s): present=%t err=%v",db,present,err)}
+ }
  if out,err:=exec.Command("/usr/sbin/groupadd","--gid","421375",fixture).CombinedOutput();err!=nil{t.Fatalf("fixture group: %v %s",err,out)}
- defer func(){if out,err:=exec.Command("/usr/sbin/groupdel",fixture).CombinedOutput();err!=nil{t.Errorf("fixture group cleanup: %v %s",err,out)}}()
+ // Only successfully created identities are owned by this fixture.
+ ownedUser:=false
+ defer func(){
+  if ownedUser {
+   if err:=cleanupAdmissionFixtureIdentity("passwd",fixture,"421375",admissionFixtureLookup,admissionFixtureDelete);err!=nil{t.Errorf("fixture user cleanup: %v",err);return}
+  }
+  if err:=cleanupAdmissionFixtureIdentity("group",fixture,"421375",admissionFixtureLookup,admissionFixtureDelete);err!=nil{t.Errorf("fixture group cleanup: %v",err);return}
+  if ownedUser {t.Log("KERNEL PROOF: fixture user and group absent by name and numeric identity")}
+ }()
  if out,err:=exec.Command("/usr/sbin/useradd","--no-user-group","--uid","421375","--gid","421375","--no-create-home","--no-log-init","--shell","/usr/sbin/nologin",fixture).CombinedOutput();err!=nil{t.Fatalf("fixture user: %v %s",err,out)}
- defer func(){if out,err:=exec.Command("/usr/sbin/userdel",fixture).CombinedOutput();err!=nil{t.Errorf("fixture user cleanup: %v %s",err,out)}}()
+ ownedUser=true
  slice:=fmt.Sprintf("gavelproof%d.slice",os.Getpid())
  // Allocate an isolated transient service-manager slice; do not alter
  // system.slice, user.slice or any global policy.
