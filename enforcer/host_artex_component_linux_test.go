@@ -61,4 +61,52 @@ func TestHostARTEXComponentComparison(t *testing.T) {
  }
  check(filepath.Join(dir,"protected"),"synthetic")
  t.Log("protected content: unchanged")
+
+ // Additional independent fixtures: namespace changes require parent-directory
+ // authority, unlike file reads and writes. Use a separate writable directory
+ // for the same unprivileged identity's positive controls.
+ publicDir:=filepath.Join(dir,"public-dir")
+ if err=os.Mkdir(publicDir,0755);err!=nil{t.Fatal(err)}
+ if err=os.Chown(publicDir,65534,65534);err!=nil{t.Fatal(err)}
+ publicFile:=filepath.Join(publicDir,"fixture")
+ if err=os.WriteFile(publicFile,[]byte("public"),0600);err!=nil{t.Fatal(err)}
+ if err=os.Chown(publicFile,65534,65534);err!=nil{t.Fatal(err)}
+ protectedPath:=filepath.Join(dir,"protected")
+ // Metadata visibility is intentionally not a confidentiality guarantee.
+ if out,e:=run("/usr/bin/stat","-c","%a:%u",protectedPath);e!=nil||strings.TrimSpace(out)!="600:0"{t.Fatalf("metadata control: %q %v",out,e)}
+ t.Log("metadata visibility: allowed (documented limitation)")
+ if out,e:=run("/bin/chmod","0644",publicFile);e!=nil{t.Fatalf("baseline mode change: %q %v",out,e)}
+ if st,e:=os.Stat(publicFile);e!=nil||st.Mode().Perm()!=0644{t.Fatalf("baseline mode readback: %v %v",st,e)}
+ if out,e:=run("/bin/chmod","0644",protectedPath);e==nil||!strings.Contains(out,"Operation not permitted"){t.Fatalf("protected mode change: %q %v",out,e)}
+ if st,e:=os.Stat(protectedPath);e!=nil||st.Mode().Perm()!=0600{t.Fatalf("protected mode readback: %v %v",st,e)}
+ t.Log("permission change: baseline allowed, protected denied")
+ renamed:=filepath.Join(publicDir,"renamed")
+ if out,e:=run("/bin/mv",publicFile,renamed);e!=nil{t.Fatalf("baseline rename: %q %v",out,e)}
+ check(renamed,"public")
+ if _,e:=os.Stat(publicFile);!os.IsNotExist(e){t.Fatalf("baseline rename source: %v",e)}
+ if out,e:=run("/bin/mv",protectedPath,filepath.Join(dir,"renamed"));e==nil||!strings.Contains(out,"Permission denied"){t.Fatalf("protected rename: %q %v",out,e)}
+ check(protectedPath,"synthetic")
+ if _,e:=os.Stat(filepath.Join(dir,"renamed"));!os.IsNotExist(e){t.Fatalf("protected rename destination: %v",e)}
+ t.Log("rename: baseline allowed, protected denied")
+ if out,e:=run("/bin/rm",renamed);e!=nil{t.Fatalf("baseline unlink: %q %v",out,e)}
+ if _,e:=os.Stat(renamed);!os.IsNotExist(e){t.Fatalf("baseline unlink readback: %v",e)}
+ if out,e:=run("/bin/rm","-f",protectedPath);e==nil||!strings.Contains(out,"Permission denied"){t.Fatalf("protected unlink: %q %v",out,e)}
+ check(protectedPath,"synthetic")
+ t.Log("unlink: baseline allowed, protected denied")
+ // A different unregistered identity must not acquire access simply because
+ // the original identity changed. No enrollment or discovery is involved.
+ for _,uid:=range []uint32{65533,65532}{
+  ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second)
+  cmd:=exec.CommandContext(ctx,wrapper,"--landlock=off","2000","--","/bin/cat",protectedPath)
+  cmd.Dir=dir
+  cmd.Env=[]string{"PATH=/usr/bin:/bin","LANG=C","LC_ALL=C"}
+  cmd.SysProcAttr=&syscall.SysProcAttr{Credential:&syscall.Credential{Uid:uid,Gid:uid,Groups:[]uint32{}}}
+  out,e:=cmd.CombinedOutput()
+  timedOut:=ctx.Err()!=nil
+  cancel()
+  if timedOut||e==nil||!strings.Contains(string(out),"Permission denied"){t.Fatalf("alternate uid %d: %q %v",uid,out,e)}
+  t.Logf("alternate unregistered uid %d: denied",uid)
+ }
+ check(protectedPath,"synthetic")
+ t.Log("expanded fixture integrity: unchanged")
 }
