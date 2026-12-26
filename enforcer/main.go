@@ -5,6 +5,7 @@ package main
 //go:generate go run github.com/cilium/ebpf/cmd/bpf2go bpf gavel.bpf.c -- -I../headers
 
 import (
+	"context"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -77,6 +78,12 @@ type LinuxRuntimeEvent struct {
 }
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "host-observe" {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		if err := hostObserveCommand(ctx, os.Args[2:], os.Stdout); err != nil { log.Fatalf("HOST OBSERVATION FAILED: %v", err) }
+		return
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "run" {
 		if err := runGuardedAgent(os.Args[2:]); err != nil {
 			log.Fatalf("SECURITY BLOCKER: guarded agent run failed: %v", err)
