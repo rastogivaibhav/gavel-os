@@ -47,6 +47,7 @@ CASES = {
     "TestKernelGuardedStorageBudget": 90,
     "TestKernelAggregateParentAdmission": 45,
     "TestKernelAggregateCPUConcurrent": 45,
+    "TestKernelAggregateMemoryConcurrent": 45,
 }
 # Subprocess entry points, not standalone assertions. Their parent tests invoke them.
 HELPERS = {
