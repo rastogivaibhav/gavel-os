@@ -21,7 +21,7 @@ This slice does not alter system-wide controllers, migrate unrelated tasks, auto
 
 | Gate | Exit criterion | Slice 1 state |
 |---|---|---|
-| G01 | Concurrent workloads bounded by combined CPU ceiling | Open; admission prerequisite implemented |
+| G01 | Concurrent workloads bounded by combined CPU ceiling | Passed in native and ARTEX scoped CPU experiment (slice 2) |
 | G02 | Aggregate memory pressure preserves configured reserve | Open |
 | G03 | Aggregate task pressure preserves host task capacity | Open |
 | G04 | Storage exhaustion confined to allocated resources | Open for aggregate scope |
@@ -44,3 +44,11 @@ Exit: all 15 gates must pass for the declared deployment boundary. No host-wide 
 Slice 1 privileged assertion passed in run 51932976491 (32 mandatory assertions); ARTEX 51932976523, dashboard 51932976368 and reboot 51932976353 also passed. The new mandatory assertion TestKernelAggregateCPUConcurrent runs two finite synthetic compute workers under separate strict guarded supervisors and distinct unprivileged UIDs. Each receives a 250-millicore local ceiling; the shared, operator-provisioned parent also has a 250-millicore ceiling. Both workers have a scheduled common 2.5-second compute window. A same-UID unguarded control runs the identical finite worker. A separate unprivileged process outside the aggregate emits 51 scheduling heartbeats in each round; its observed maximum interval must not exceed 500ms, and the heartbeats must span both worker intervals. This measures fixture scheduling progress, not a reserved CPU guarantee or production SLA.
 
 Require positive progress and overlapping worker intervals, nonzero aggregate throttling, parent CPU usage at most 900,000 microseconds (625,000 microseconds nominal compute-window budget plus fixed 275,000 microseconds allowance for startup/accounting), no unrelated memory/PID limit events, greater control CPU consumption, unchanged parent policy and no residual child cgroups. The pinned ARTEX component job runs the same assertion using the opt-in wrapper for both control and guarded workers. G01 and G05 remain open until inspected actual results; G05 also requires real essential host reservation in subsequent slices. No aggregate memory, PID, storage, host-wide or supervisor failure proof from this CPU test. The comparison is native versus aggregate guarded, not yet a separate individual-only guarded control.
+
+### Slice 2 verified evidence
+
+Commit 339cc1351724f8a0cab6ecd11cd04e503a911344: all four workflows passed. Native CI 51934212125, aggregate usage 661732 us, 26 throttles, service 51 heartbeats max gap 100.505667 ms. ARTEX 51934212073, aggregate usage 666102 us, 26 throttles, control workers 5007922 us, guarded workers 656895 us, service 51 heartbeats max gap 100.37582 ms. No unrelated OOM/PID events. Scoped G01 passed; G05 remains open because no essential host reserve is enforced. No whole-host claim.
+
+## Slice 3 — concurrent memory (acceptance submitted, result pending)
+
+Two separate strict supervisors use distinct UIDs, dedicated writable mounts, identical 128 MiB child memory ceilings, synchronized finite 96 MiB allocations and a 2.5-second common hold window. Positive guarded control has a nonbinding 320 MiB parent; aggregate round uses a 160 MiB parent, with every other configured limit unchanged. Require both start markers, both control completions, no control parent memory-max/OOM events, exactly one completed guarded worker and one failed worker under the binding ceiling, positive parent-local memory.events.local max and oom counters plus hierarchical oom_kill, no PID events, 51 independent service heartbeats spanning the window with max 500 ms gap, policy readback and no residual child cgroups. The ARTEX job runs the same bounded test with the pinned wrapper. This tests parent-caused containment rather than a child limit; service heartbeat is scheduling progress only, not a reserved memory guarantee. G02 remains open until essential host capacity reservations are implemented and tested. No changes to production limits or existing test thresholds.
