@@ -164,7 +164,7 @@ func TestKernelHostServiceAdmission(t *testing.T){
  const fixture="gavel-admission-proof"
  if out,err:=exec.Command("/usr/sbin/groupadd","--gid","421375",fixture).CombinedOutput();err!=nil{t.Fatalf("fixture group: %v %s",err,out)}
  defer func(){if out,err:=exec.Command("/usr/sbin/groupdel",fixture).CombinedOutput();err!=nil{t.Errorf("fixture group cleanup: %v %s",err,out)}}()
- if out,err:=exec.Command("/usr/sbin/useradd","--uid","421375","--gid","421375","--no-create-home","--no-log-init","--shell","/usr/sbin/nologin",fixture).CombinedOutput();err!=nil{t.Fatalf("fixture user: %v %s",err,out)}
+ if out,err:=exec.Command("/usr/sbin/useradd","--no-user-group","--uid","421375","--gid","421375","--no-create-home","--no-log-init","--shell","/usr/sbin/nologin",fixture).CombinedOutput();err!=nil{t.Fatalf("fixture user: %v %s",err,out)}
  defer func(){if out,err:=exec.Command("/usr/sbin/userdel",fixture).CombinedOutput();err!=nil{t.Errorf("fixture user cleanup: %v %s",err,out)}}()
  slice:=fmt.Sprintf("gavelproof%d.slice",os.Getpid())
  // Allocate an isolated transient service-manager slice; do not alter
