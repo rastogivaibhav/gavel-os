@@ -1,0 +1,40 @@
+# MHRP-01: mandatory host resource protection
+
+## Slice 1 — aggregate admission (implemented; CI verification pending)
+
+Baseline: PR #46 head `972bdaad7e112d205ee299821e2f40116e8fc35e`, four successful workflows including the ARTEX component comparison (51920101703).
+
+The optional Linux supervisor configuration `GAVEL_AGGREGATE_PARENT` is a JSON object with exactly four fields:
+
+| Field | Meaning |
+|---|---|
+| path | Exact, canonical, non-root cgroup-v2 path selected by the existing trusted cgroup configuration |
+| cpu_millicores | Aggregate CPU ceiling |
+| memory_bytes | Aggregate memory ceiling, page aligned |
+| pids_max | Aggregate task ceiling (threads included) |
+
+This contract requires the strict guarded profile. A trusted operator must provision the parent before launch. GavelOS checks the real cgroup filesystem, trusted ownership and migration controls, exact kernel readbacks of CPU/memory/PID ceilings, disabled swap and CPU burst (where exposed), domain cgroup type, absence of direct tasks and enabled child controllers. The aggregate parent must not use group-wide OOM killing. Each child budget must fit within the parent; the kernel hierarchy enforces the shared ceiling. Admission and pre-spawn verification fail closed on mismatch. An unset option preserves existing guarded behavior; it does not establish host-wide protection.
+
+This slice does not alter system-wide controllers, migrate unrelated tasks, automatically terminate unknown processes or provision host resources. The operator is trusted not to replace or reconfigure the hierarchy out of band. The aggregate contract is not yet included in the existing guarded policy digest. Concurrent aggregate consumption, independent service availability, essential reserves, enforcement persistence under supervisor loss and independently launched workloads are not yet experimentally verified by this slice.
+
+## Frozen next-cycle gates
+
+| Gate | Exit criterion | Slice 1 state |
+|---|---|---|
+| G01 | Concurrent workloads bounded by combined CPU ceiling | Open; admission prerequisite implemented |
+| G02 | Aggregate memory pressure preserves configured reserve | Open |
+| G03 | Aggregate task pressure preserves host task capacity | Open |
+| G04 | Storage exhaustion confined to allocated resources | Open for aggregate scope |
+| G05 | Essential service remains operational under concurrent pressure | Open |
+| G06 | Unregistered workloads within mandatory boundary remain restricted | Open |
+| G07 | Registration/classification cannot override stricter host policy | Open for end-to-end composition |
+| G08 | Kernel restrictions persist after supervisor termination | Open for aggregate scope |
+| G09 | Invalid/incomplete protection configuration fails closed | Partial; aggregate admission tests pending |
+| G10 | Descendants inherit applicable constraints | Open for aggregate scope |
+| G11 | Permitted operations succeed | Open for aggregate scope |
+| G12 | Protected resources unchanged after unauthorized operations | Prior scoped evidence; aggregate regression pending |
+| G13 | Prior GavelOS and ARTEX suites remain green | Pending new head CI |
+| G14 | Actual kernel counters and independent fixture observations support claims | Pending |
+| G15 | Unsupported environments and untested boundaries explicitly stated | Documented for this slice; cycle gate remains open |
+
+Exit: all 15 gates must pass for the declared deployment boundary. No host-wide claim, no compromised-kernel or unrestricted-root protection claim, no independent certification. Privileged tests only on authorized disposable CI. Independent reproduction P0.7 remains deferred. No merge without owner approval.
