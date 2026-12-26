@@ -78,6 +78,11 @@ type LinuxRuntimeEvent struct {
 }
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "host-admit" {
+		r, err := parseHostAdmission(os.Args[2:]); if err != nil { log.Fatal(err) }
+		if err := runHostAdmission(r); err != nil { log.Fatalf("HOST ADMISSION FAILED: %v", err) }
+		return
+	}
 	if len(os.Args) >= 2 && (os.Args[1] == "host-sysctl-install" || os.Args[1] == "host-sysctl-verify") {
 		if len(os.Args) != 4 { log.Fatal("usage: gavel-enforcer host-sysctl-install|host-sysctl-verify CGROUP SYSCTL_NAME") }
 		if err := rlimit.RemoveMemlock(); err != nil { log.Fatal(err) }

@@ -1,0 +1,101 @@
+//go:build linux
+
+package main
+
+import (
+ "fmt"
+ "os"
+ "os/exec"
+ "path/filepath"
+ "regexp"
+ "strconv"
+ "strings"
+
+ "golang.org/x/sys/unix"
+)
+
+// A separate systemd-managed admission path. This does not make arbitrary
+// host execs mandatory: trusted host provisioning must route the workloads
+// covered by this contract through the designated service manager.
+var hostAdmissionSlice=regexp.MustCompile(`^gavel[a-zA-Z0-9]{1,64}\.slice$`)
+
+type hostAdmissionRequest struct{
+ Slice string
+ UID,GID uint32
+ Device hostDeviceRule
+ Sysctl string
+ Argv []string
+}
+
+func(r hostAdmissionRequest) validate()error{
+ if !hostAdmissionSlice.MatchString(r.Slice)||r.UID==0||r.GID==0||r.UID>=4294967295||r.GID>=4294967295{return fmt.Errorf("invalid dedicated slice or workload credentials")}
+ if err:=r.Device.validate();err!=nil{return err}
+ if err:=validateHostSysctl(r.Sysctl);err!=nil{return err}
+ if len(r.Argv)==0||!filepath.IsAbs(r.Argv[0])||filepath.Clean(r.Argv[0])!=r.Argv[0]{return fmt.Errorf("absolute canonical executable required")}
+ return nil
+}
+
+func parseHostAdmission(args []string)(hostAdmissionRequest,error){
+ var r hostAdmissionRequest
+ if len(args)<9||args[7]!="--"{return r,fmt.Errorf("usage: host-admit SLICE UID GID char|block MAJOR MINOR SYSCTL -- EXECUTABLE [ARGS...]")}
+ uid,err:=strconv.ParseUint(args[1],10,32);if err!=nil{return r,err}
+ gid,err:=strconv.ParseUint(args[2],10,32);if err!=nil{return r,err}
+ rule,err:=parseHostDeviceRule(args[3:6]);if err!=nil{return r,err}
+ r=hostAdmissionRequest{Slice:args[0],UID:uint32(uid),GID:uint32(gid),Device:rule,Sysctl:args[6],Argv:append([]string(nil),args[8:]...)}
+ return r,r.validate()
+}
+
+func trustedAdmissionExecutable(path string)error{
+ if err:=validateTrustedDirectoryChain(filepath.Dir(path));err!=nil{return err}
+ var st unix.Stat_t
+ if err:=unix.Lstat(path,&st);err!=nil{return err}
+ if st.Mode&unix.S_IFMT!=unix.S_IFREG||st.Uid!=0||st.Mode&0022!=0||st.Mode&0111==0{return fmt.Errorf("untrusted admission executable: %s",path)}
+ return nil
+}
+
+func admissionSlicePath(slice string)(string,error){
+ if !hostAdmissionSlice.MatchString(slice){return "",fmt.Errorf("invalid admission slice")}
+ out,err:=exec.Command("/usr/bin/systemctl","show","--property=ControlGroup","--value",slice).Output()
+ if err!=nil{return "",err}
+ if strings.TrimSpace(string(out))!="/"+slice{return "",fmt.Errorf("slice not active at expected cgroup")}
+ cg:=filepath.Join("/sys/fs/cgroup",slice)
+ if _,err:=hostDeviceScope(cg);err!=nil{return "",err}
+ return cg,nil
+}
+
+// systemd installs these before exec. No shell, no inherited caller file
+// descriptors, no service-manager delegation. A trusted host operator is
+// required to keep the slice and pinned policy stable through admission.
+func hostAdmissionCommand(r hostAdmissionRequest)(*exec.Cmd,error){
+ if os.Geteuid()!=0{return nil,fmt.Errorf("host admission requires privileged operator")}
+ if err:=r.validate();err!=nil{return nil,err}
+ if err:=trustedAdmissionExecutable(r.Argv[0]);err!=nil{return nil,err}
+ cg,err:=admissionSlicePath(r.Slice);if err!=nil{return nil,err}
+ if err:=verifyHostSysctlRule(cg,r.Sysctl);err!=nil{return nil,fmt.Errorf("required sysctl policy absent: %w",err)}
+ device,err:=openHostDeviceSource(cg,r.Device);if err!=nil{return nil,fmt.Errorf("required device policy absent: %w",err)}
+ device.close()
+ args:=[]string{"--quiet","--wait","--collect","--service-type=exec","--slice="+r.Slice,
+  "--property=User="+strconv.FormatUint(uint64(r.UID),10),
+  "--property=Group="+strconv.FormatUint(uint64(r.GID),10),
+  "--property=SupplementaryGroups=",
+  "--property=NoNewPrivileges=yes",
+  "--property=CapabilityBoundingSet=",
+  "--property=AmbientCapabilities=",
+  "--property=Delegate=no",
+  "--property=RestrictNamespaces=yes",
+  "--property=SystemCallFilter=~bpf perf_event_open unshare setns",
+  "--property=SystemCallErrorNumber=EACCES",
+  "--property=StandardInput=null",
+  "--property=StandardOutput=journal",
+  "--property=StandardError=journal",
+  "--property=WorkingDirectory=/",
+  "--"}
+ args=append(args,r.Argv...)
+ return exec.Command("/usr/bin/systemd-run",args...),nil
+}
+
+func runHostAdmission(r hostAdmissionRequest)error{
+ cmd,err:=hostAdmissionCommand(r);if err!=nil{return err}
+ cmd.Stdout=os.Stdout;cmd.Stderr=os.Stderr
+ return cmd.Run()
+}
