@@ -41,7 +41,7 @@ func hostSysctlInstructions(name string)asm.Instructions{
   asm.Mov.Imm(asm.R4,0),
  }
  // Initialize the entire helper output buffer for verifier-safe reads.
- for offset:=-128;offset<0;offset+=8{ins=append(ins,asm.StoreImm(asm.RFP,int16(offset),0,asm.DWord))}
+ for offset:=-128;offset<0;offset+=8{ins=append(ins,asm.StoreMem(asm.RFP,int16(offset),asm.R4,asm.DWord))}
  ins=append(ins,
   asm.FnSysctlGetName.Call(),
   asm.JSLT.Imm(asm.R0,0,"deny"),
