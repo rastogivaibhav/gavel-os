@@ -63,7 +63,7 @@ jobs:
           findmnt -n -o FSTYPE --target /sys/fs/bpf | grep -qx bpf
           cases=(TestKernelGuardedStrictHostProfile TestKernelGuardedResourceBudgets TestKernelGuardedStorageBudget)
           if [[ "$GITHUB_HEAD_REF" == "feat/mhrp-01-aggregate" ]]; then
-            cases+=(TestKernelAggregateCPUConcurrent)
+            cases+=(TestKernelAggregateCPUConcurrent TestKernelAggregateMemoryConcurrent)
           fi
           for case in "${cases[@]}"; do
             sudo -n unshare --net -- /bin/bash -c '
