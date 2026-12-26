@@ -78,6 +78,14 @@ type LinuxRuntimeEvent struct {
 }
 
 func main() {
+	if len(os.Args) >= 2 && (os.Args[1] == "host-sysctl-install" || os.Args[1] == "host-sysctl-verify") {
+		if len(os.Args) != 4 { log.Fatal("usage: gavel-enforcer host-sysctl-install|host-sysctl-verify CGROUP SYSCTL_NAME") }
+		if err := rlimit.RemoveMemlock(); err != nil { log.Fatal(err) }
+		var err error
+		if os.Args[1] == "host-sysctl-install" { err = installHostSysctlRule(os.Args[2], os.Args[3]) } else { err = verifyHostSysctlRule(os.Args[2], os.Args[3]) }
+		if err != nil { log.Fatalf("SYSCTL POLICY NOT CONFIRMED: %v", err) }
+		log.Printf("SYSCTL POLICY CONFIRMED: %s", hostSysctlPolicyID(os.Args[3])); return
+	}
 	if len(os.Args) >= 2 && (os.Args[1] == "host-device-install" || os.Args[1] == "host-device-events") {
 		if len(os.Args) != 6 { log.Fatal("usage: gavel-enforcer host-device-install|host-device-events CGROUP char|block MAJOR MINOR") }
 		r, err := parseHostDeviceRule(os.Args[3:]); if err != nil { log.Fatal(err) }
