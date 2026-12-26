@@ -77,14 +77,24 @@ func TestKernelAggregateCPUConcurrent(t *testing.T){
  if os.Getenv("GAVEL_RUN_KERNEL_TESTS")!="1"{t.Skip("authorized disposable VM only")}
  if os.Geteuid()!=0{t.Fatal("requires root")}
  parent,ok:=resolveLinuxCgroupPath();if !ok{t.Fatal("no parent")}
- cg,err:=os.MkdirTemp(parent,"gavel-aggregate-cpu-");if err!=nil{t.Fatal(err)}
- t.Cleanup(func(){if err:=os.Remove(cg);err!=nil{t.Errorf("aggregate cleanup: %v",err)}})
- p:=&aggregateParentPolicy{Path:cg,CPUMillicores:250,MemoryBytes:256<<20,PidsMax:128}
- write:=func(name,value string){t.Helper();if err:=os.WriteFile(filepath.Join(cg,name),[]byte(value),0);err!=nil{t.Fatal(err)}}
- for _,l:=range p.limits(){write(l.name,l.value)}
- if _,err:=os.Stat(filepath.Join(cg,"cpu.max.burst"));err==nil{write("cpu.max.burst","0")}
- write("cgroup.subtree_control","+cpu +memory +pids")
+ p:=&aggregateParentPolicy{CPUMillicores:250,MemoryBytes:256<<20,PidsMax:128}
+ provisionReservedFixture(t,parent,p)
+ cg:=p.Path
  b:=&guardedResourceBudget{CPUMillicores:250,MemoryBytes:64<<20,PidsMax:32}
+ if err:=p.verify(cg,b);err!=nil{t.Fatal(err)}
+ // Negative controls: insufficient CPU or memory envelope, unexpected sibling.
+ outer,_:=p.reserveLimits()
+ envelope:=filepath.Dir(cg)
+ for _,tc:=range []struct{name,bad,good string}{{"cpu.max","25000 100000",outer[0].value},{"memory.max",strconv.FormatUint(p.MemoryBytes,10),outer[1].value}}{
+  path:=filepath.Join(envelope,tc.name)
+  if err:=os.WriteFile(path,[]byte(tc.bad),0);err!=nil{t.Fatal(err)}
+  if err:=p.verify(cg,b);err==nil{t.Fatalf("insufficient reserve accepted: %s",tc.name)}
+  if err:=os.WriteFile(path,[]byte(tc.good),0);err!=nil{t.Fatal(err)}
+ }
+ extra:=filepath.Join(envelope,"unexpected")
+ if err:=os.Mkdir(extra,0755);err!=nil{t.Fatal(err)}
+ if err:=p.verify(cg,b);err==nil{t.Error("unexpected sibling accepted")}
+ if err:=os.Remove(extra);err!=nil{t.Fatal(err)}
  if err:=p.verify(cg,b);err!=nil{t.Fatal(err)}
  contract,err:=json.Marshal(p);if err!=nil{t.Fatal(err)}
  exe,err:=os.Executable();if err!=nil{t.Fatal(err)}
@@ -132,24 +142,26 @@ func TestKernelAggregateCPUConcurrent(t *testing.T){
    label:=fmt.Sprintf("%s-%d",mode,i)
    go func(){out,err:=cmd.CombinedOutput();done<-result{label,out,err}}()
   }
-  svc:=exec.CommandContext(ctx,exe,"-test.run=^TestAggregateCPUService$","-test.v")
-  svc.Env=append(os.Environ(),"GAVEL_TEST_AGGREGATE_SERVICE=1")
-  svc.SysProcAttr=&syscall.SysProcAttr{Credential:&syscall.Credential{Uid:421366,Gid:421366}}
+  svc,serviceFD:=reservedFixtureCommand(t,ctx,exe,p,"cpu")
+  defer serviceFD.Close()
   go func(){out,err:=svc.CombinedOutput();done<-result{"service",out,err}}()
   var ticks []int64
+  var serviceOutput string
   failed:=false
   for i:=0;i<3;i++{
    r:=<-done
    if r.err!=nil{t.Errorf("%s: %v\n%s",r.label,r.err,r.out);failed=true}
    if r.label=="service"{
+    serviceOutput=string(r.out)
     for _,line:=range strings.Split(string(r.out),"\n"){
-     if strings.HasPrefix(line,"service-cgroup=")&&strings.Contains(line,filepath.Base(cg)){t.Error("service inside aggregate");failed=true}
+     if strings.HasPrefix(line,"service-cgroup=")&&!strings.HasSuffix(line,"/"+filepath.Base(filepath.Dir(cg))+"/essential"){t.Error("service inside aggregate");failed=true}
      if strings.HasPrefix(line,"service-heartbeat="){v,err:=strconv.ParseInt(strings.TrimPrefix(line,"service-heartbeat="),10,64);if err!=nil{t.Error(err);failed=true}else{ticks=append(ticks,v)}}
     }
     if !strings.Contains(string(r.out),"service-cgroup=0::"){t.Error("missing service cgroup evidence");failed=true}
    }else{t.Logf("%s: %s",r.label,r.out)}
   }
   if failed{t.FailNow()}
+  verifyReservedFixtureEffects(t,p,start,start+int64(2500*time.Millisecond),serviceOutput,guarded)
   var obs []aggregateCPUObservation
   for _,f:=range fixtures{
    raw,err:=os.ReadFile(filepath.Join(f.work,mode));if err!=nil{t.Fatal(err)}

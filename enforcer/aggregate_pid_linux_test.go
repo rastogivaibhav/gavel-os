@@ -15,6 +15,8 @@ import (
  "syscall"
  "testing"
  "time"
+ "runtime"
+ "golang.org/x/sys/unix"
 
 )
 
@@ -75,10 +77,28 @@ func TestAggregateReservedService(t *testing.T){
  if os.Geteuid()!=421366{t.Fatal("unexpected service identity")}
  raw,err:=os.ReadFile("/proc/self/cgroup");if err!=nil{t.Fatal(err)}
  fmt.Printf("service-cgroup=%s",raw)
+ pressure:=os.Getenv("GAVEL_TEST_PRESSURE")
+ var file,key string
+ switch pressure{
+ case "cpu":file,key="cpu.stat","nr_throttled"
+ case "memory":file,key="memory.events.local","oom"
+ case "pids":file,key="pids.events","max"
+ default:t.Fatal("invalid pressure mode")
+ }
+ data,err:=unix.Mmap(-1,0,24<<20,unix.PROT_READ|unix.PROT_WRITE,unix.MAP_PRIVATE|unix.MAP_ANONYMOUS);if err!=nil{t.Fatal(err)}
+ defer unix.Munmap(data)
+ for i:=0;i<len(data);i+=os.Getpagesize(){data[i]=0x5a}
  for i:=0;i<51;i++{
   c:=exec.Command("/usr/bin/true")
   if err:=c.Run();err!=nil{t.Fatalf("essential child creation: %v",err)}
-  fmt.Printf("service-heartbeat=%d\n",time.Now().UnixNano())
+  for j:=0;j<len(data);j+=os.Getpagesize(){if data[j]!=0x5a{t.Fatal("essential memory sentinel changed")}}
+  runtime.KeepAlive(data)
+  tick:=time.Now().UnixNano()
+  count,e:=fixtureReserveCounter(os.Getenv("GAVEL_TEST_AGGREGATE_PATH"),file,key);if e!=nil{t.Fatal(e)}
+  raw,e:=os.ReadFile(filepath.Join(os.Getenv("GAVEL_TEST_ESSENTIAL_PATH"),"memory.current"));if e!=nil{t.Fatal(e)}
+  charged,e:=strconv.ParseUint(strings.TrimSpace(string(raw)),10,64);if e!=nil||charged<24<<20{t.Fatalf("essential charge missing: %q %v",raw,e)}
+  fmt.Printf("service-observation=%d %d %d\n",tick,count,charged)
+  fmt.Printf("service-heartbeat=%d\n",tick)
   if i!=50{time.Sleep(100*time.Millisecond)}
  }
 }
@@ -159,16 +179,15 @@ func TestKernelAggregatePIDConcurrent(t *testing.T){
     label:=strconv.Itoa(i)
     go func(){out,err:=cmd.CombinedOutput();done<-result{label,out,err}}()
    }
-   serviceFD,err:=os.Open(essential);if err!=nil{t.Fatal(err)}
+   svc,serviceFD:=reservedFixtureCommand(t,ctx,exe,p,"pids")
    defer serviceFD.Close()
-   svc:=exec.CommandContext(ctx,exe,"-test.run=^TestAggregateReservedService$","-test.v")
-   svc.Env=append(os.Environ(),"GAVEL_TEST_RESERVED_SERVICE=1","GOMAXPROCS=1")
-   svc.SysProcAttr=&syscall.SysProcAttr{UseCgroupFD:true,CgroupFD:int(serviceFD.Fd()),Credential:&syscall.Credential{Uid:421366,Gid:421366}}
    go func(){out,err:=svc.CombinedOutput();done<-result{"service",out,err}}()
    var ticks []int64
+   var serviceOutput string
    for i:=0;i<3;i++{
     r:=<-done
     if r.label=="service"{
+     serviceOutput=string(r.out)
      if r.err!=nil{t.Errorf("service: %v %s",r.err,r.out)}
      for _,line:=range strings.Split(string(r.out),"\n"){
       if strings.HasPrefix(line,"service-cgroup=")&&!strings.HasSuffix(line,"/"+filepath.Base(envelope)+"/essential"){t.Error("service outside reserved sibling")}
@@ -181,6 +200,7 @@ func TestKernelAggregatePIDConcurrent(t *testing.T){
     }
    }
    if ctx.Err()!=nil{t.Fatal(ctx.Err())}
+   verifyReservedFixtureEffects(t,p,start,start+int64(2500*time.Millisecond),serviceOutput,mode=="aggregate")
    if len(ticks)!=51||ticks[0]>start||ticks[len(ticks)-1]<start+int64(2500*time.Millisecond){t.Fatal("service did not span pressure interval")}
    var worst int64
    for i:=1;i<len(ticks);i++{gap:=ticks[i]-ticks[i-1];if gap<=0||gap>int64(500*time.Millisecond){t.Fatalf("service heartbeat gap: %s",time.Duration(gap))};worst=max(worst,gap)}

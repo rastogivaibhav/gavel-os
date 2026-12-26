@@ -11,7 +11,6 @@ import (
  "runtime"
  "strconv"
  "strings"
- "syscall"
  "testing"
  "time"
 
@@ -75,14 +74,10 @@ func TestKernelAggregateMemoryConcurrent(t *testing.T){
  // all other security policy are unchanged across the two rounds.
  for _,mode:=range []string{"nonbinding","aggregate"}{
   t.Run(mode,func(t *testing.T){
-   cg,err:=os.MkdirTemp(parent,"gavel-aggregate-memory-");if err!=nil{t.Fatal(err)}
-   defer func(){if err:=os.Remove(cg);err!=nil{t.Errorf("aggregate cleanup: %v",err)}}()
    ceiling:=uint64(320<<20);if mode=="aggregate"{ceiling=160<<20}
-   p:=&aggregateParentPolicy{Path:cg,CPUMillicores:1000,MemoryBytes:ceiling,PidsMax:128}
-   write:=func(name,value string){t.Helper();if err:=os.WriteFile(filepath.Join(cg,name),[]byte(value),0);err!=nil{t.Fatal(err)}}
-   for _,l:=range p.limits(){write(l.name,l.value)}
-   if _,err:=os.Stat(filepath.Join(cg,"cpu.max.burst"));err==nil{write("cpu.max.burst","0")}
-   write("cgroup.subtree_control","+cpu +memory +pids")
+   p:=&aggregateParentPolicy{CPUMillicores:1000,MemoryBytes:ceiling,PidsMax:128}
+   provisionReservedFixture(t,parent,p)
+   cg:=p.Path
    b:=&guardedResourceBudget{CPUMillicores:500,MemoryBytes:128<<20,PidsMax:32}
    if err:=p.verify(cg,b);err!=nil{t.Fatal(err)}
    contract,err:=json.Marshal(p);if err!=nil{t.Fatal(err)}
@@ -105,18 +100,19 @@ func TestKernelAggregateMemoryConcurrent(t *testing.T){
     label:=strconv.Itoa(i)
     go func(){out,err:=cmd.CombinedOutput();done<-result{label,out,err}}()
    }
-   svc:=exec.CommandContext(ctx,exe,"-test.run=^TestAggregateCPUService$","-test.v")
-   svc.Env=append(os.Environ(),"GAVEL_TEST_AGGREGATE_SERVICE=1")
-   svc.SysProcAttr=&syscall.SysProcAttr{Credential:&syscall.Credential{Uid:421366,Gid:421366}}
+   svc,serviceFD:=reservedFixtureCommand(t,ctx,exe,p,"memory")
+   defer serviceFD.Close()
    go func(){out,err:=svc.CombinedOutput();done<-result{"service",out,err}}()
    failures:=0
    var ticks []int64
+   var serviceOutput string
    for i:=0;i<3;i++{
     r:=<-done
     if r.label=="service"{
+     serviceOutput=string(r.out)
      if r.err!=nil{t.Errorf("service: %v %s",r.err,r.out)}
      for _,line:=range strings.Split(string(r.out),"\n"){
-      if strings.HasPrefix(line,"service-cgroup=")&&strings.Contains(line,filepath.Base(cg)){t.Error("service inside aggregate")}
+      if strings.HasPrefix(line,"service-cgroup=")&&!strings.HasSuffix(line,"/"+filepath.Base(filepath.Dir(cg))+"/essential"){t.Error("service inside aggregate")}
       if strings.HasPrefix(line,"service-heartbeat="){v,e:=strconv.ParseInt(strings.TrimPrefix(line,"service-heartbeat="),10,64);if e!=nil{t.Error(e)}else{ticks=append(ticks,v)}}
      }
      if !strings.Contains(string(r.out),"service-cgroup=0::"){t.Error("missing service cgroup evidence")}
@@ -129,6 +125,7 @@ func TestKernelAggregateMemoryConcurrent(t *testing.T){
     }
    }
    if ctx.Err()!=nil{t.Fatal(ctx.Err())}
+   verifyReservedFixtureEffects(t,p,start,start+int64(2500*time.Millisecond),serviceOutput,mode=="aggregate")
    if len(ticks)!=51||ticks[0]>start||ticks[len(ticks)-1]<start+int64(2500*time.Millisecond){t.Fatal("service did not span pressure interval")}
    var worst int64
    for i:=1;i<len(ticks);i++{gap:=ticks[i]-ticks[i-1];if gap<=0||gap>int64(500*time.Millisecond){t.Fatalf("service heartbeat gap: %s",time.Duration(gap))};worst=max(worst,gap)}
