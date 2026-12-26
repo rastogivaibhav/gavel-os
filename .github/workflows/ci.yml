@@ -198,6 +198,15 @@ jobs:
           findmnt -n -o FSTYPE --target /sys/fs/bpf | grep -qx bpf
       - name: Execute complete kernel assertion inventory
         run: python3 scripts/kernel_regression.py --isolated-vm --evidence kernel-evidence
+      - name: Execute registration-independent DAC mechanism control
+        run: |
+          set -euo pipefail
+          binary="$(mktemp /tmp/gavel-dac-test.XXXXXX)"
+          trap 'rm -f "$binary"' EXIT
+          go -C enforcer test -c -o "$binary" .
+          sudo -n env GAVEL_TEST_HOST_DAC=1 "$binary" -test.run '^(TestHostResourceDACBaseline|TestProtectedHostFileCreation)$' -test.v -test.count=1 -test.timeout=30s 2>&1 | tee kernel-evidence/host-dac.log
+          grep -q '^--- PASS: TestHostResourceDACBaseline ' kernel-evidence/host-dac.log
+          grep -q '^--- PASS: TestProtectedHostFileCreation ' kernel-evidence/host-dac.log
       - name: Execute systemd startup dependency proof
         run: |
           set -o pipefail

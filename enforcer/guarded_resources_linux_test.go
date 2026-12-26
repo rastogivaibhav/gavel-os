@@ -71,12 +71,15 @@ func TestGuardedResourcePayload(t *testing.T) {
 		var n uint64=1
 		for time.Now().Before(deadline){n=n*1664525+1013904223}
 		runtime.KeepAlive(n)
-	case "pids","pids-control":
-		// A maximum of 16 short-lived subprocesses; never an unbounded fork loop.
+	case "pids","pids-control","pids-artex","pids-artex-control":
+		// Bounded synthetic controls only; the external wrapper comparison
+		// has a separate finite envelope for its additional runtime tasks.
+		limit:=16
+		if mode=="pids-artex"||mode=="pids-artex-control"{limit=32}
 		var children []*exec.Cmd
 		denied:=false
 		defer func(){for _,c:=range children{_ = c.Process.Kill();_ = c.Wait()}}()
-		for i:=0;i<16;i++{
+		for i:=0;i<limit;i++{
 			c:=exec.Command("/usr/bin/sleep","4")
 			c.Stdin,c.Stdout,c.Stderr=os.Stdin,os.Stdout,os.Stderr
 			err:=c.Start()
@@ -86,7 +89,7 @@ func TestGuardedResourcePayload(t *testing.T) {
 			}
 			children=append(children,c)
 		}
-		if (mode=="pids")!=denied||len(children)==0{t.Fatalf("task limit result: children=%d denied=%v",len(children),denied)}
+		if (mode=="pids"||mode=="pids-artex")!=denied||len(children)==0{t.Fatalf("task limit result: children=%d denied=%v",len(children),denied)}
 	case "memory","memory-control":
 		// Exactly 96 MiB, with one write per page to force real charging.
 		data,err:=unix.Mmap(-1,0,96<<20,unix.PROT_READ|unix.PROT_WRITE,unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
@@ -115,14 +118,20 @@ func TestKernelGuardedResourceBudgets(t *testing.T) {
 	mountStorageFixture(t,mountRoot,421362)
 	root:=filepath.Join(mountRoot,"work")
 	exe,err:=os.Executable();if err!=nil{t.Fatal(err)}
-	argv:=func(mode string)[]string{return []string{exe,"-test.run=^TestGuardedResourcePayload$","-test.v","--","gavel-resource-probe",mode,filepath.Join(root,mode),exe}}
+	argv:=func(mode string)[]string{return artexFixtureArgv(t, []string{exe,"-test.run=^TestGuardedResourcePayload$","-test.v","--","gavel-resource-probe",mode,filepath.Join(root,mode),exe})}
 	marker:=func(mode string,want bool){
 		t.Helper()
 		data,err:=os.ReadFile(filepath.Join(root,mode))
 		if want{if err!=nil||string(data)!="ran"{t.Fatalf("marker %s: %q %v",mode,data,err)}}else if !os.IsNotExist(err){t.Fatalf("unexpected marker %s: %v",mode,err)}
 	}
-	for _,mode:=range []string{"pids-control","memory-control"}{
-		cmd:=exec.Command(exe,argv(mode)[1:]...)
+	pidsMode,pidsControl,pidsBudget:="pids","pids-control","16"
+	if os.Getenv("GAVEL_ARTEX_COMPONENT")!=""{
+		pidsMode,pidsControl,pidsBudget="pids-artex","pids-artex-control","32"
+		t.Log("ARTEX fixture-specific finite task budget: 32; original fixture remains 16")
+	}
+	for _,mode:=range []string{pidsControl,"memory-control"}{
+		controlArgs:=argv(mode)
+		cmd:=exec.Command(controlArgs[0],controlArgs[1:]...)
 		cmd.SysProcAttr=&syscall.SysProcAttr{Credential:&syscall.Credential{Uid:421362,Gid:421362}}
 		if out,err:=cmd.CombinedOutput();err!=nil{t.Fatalf("positive control %s: %v %s",mode,err,out)}
 		marker(mode,true)
@@ -132,6 +141,7 @@ func TestKernelGuardedResourceBudgets(t *testing.T) {
 		if _,err:=os.Stat(path);err!=nil{continue}
 		read=append(read,path);if path!="/etc/ld.so.cache"{execute=append(execute,path)}
 	}
+	read,execute=artexFixturePaths(t,read,execute)
 	raw,err:=json.Marshal(guardedFilesystemPolicy{Read:read,Write:[]string{root},Execute:execute});if err!=nil{t.Fatal(err)}
 	for _,key:=range []string{"GAVEL_MACHINE_KEY","GAVEL_POLICY_AUTHORITY","GAVEL_BLOCKED_IPS","GAVEL_BLOCKED_IPV6","GAVEL_MONITORED_PIDS","GAVEL_PROXY_IPV4","GAVEL_PROXY_PORT"}{t.Setenv(key,"")}
 	t.Setenv("GAVEL_AGENT_UID","421362")
@@ -143,7 +153,7 @@ func TestKernelGuardedResourceBudgets(t *testing.T) {
 	t.Setenv(guardedTCPAllowEnv,"[]")
 	t.Setenv(guardedCPUBudgetEnv,"250")
 	t.Setenv(guardedMemoryBudgetEnv,"67108864")
-	t.Setenv(guardedPidsBudgetEnv,"16")
+	t.Setenv(guardedPidsBudgetEnv,pidsBudget)
 
 	// Fail closed before the payload if a budget is invalid or missing.
 	for _,key:=range []string{guardedCPUBudgetEnv,guardedMemoryBudgetEnv,guardedPidsBudgetEnv}{
@@ -163,9 +173,6 @@ func TestKernelGuardedResourceBudgets(t *testing.T) {
 		if err:=runGuardedAgent(argv("normal"));err==nil||!strings.Contains(err.Error(),"install resource budget"){t.Fatalf("missing controller not refused: %v",err)}
 		marker("normal",false)
 	})
-	if err:=runGuardedAgent(argv("normal"));err!=nil{t.Fatal(err)}
-	marker("normal",true);marker("normal.child",true)
-
 	run:=func(mode string,wantError bool)string{
 		t.Helper()
 		var output bytes.Buffer
@@ -182,11 +189,15 @@ func TestKernelGuardedResourceBudgets(t *testing.T) {
 		value,err:=strconv.ParseUint(match[1],10,64);if err!=nil{t.Fatal(err)}
 		return value
 	}
-	output:=run("cpu",false)
+	// Verify the permitted parent/child completes without hitting the task ceiling.
+	output:=run("normal",false)
+	marker("normal",true);marker("normal.child",true)
+	if os.Getenv("GAVEL_ARTEX_COMPONENT")!=""&&counter(output,"pids.events.max")!=0{t.Fatal("permitted ARTEX fixture hit task ceiling")}
+	output=run("cpu",false)
 	marker("cpu",true)
 	if counter(output,"cpu.stat.nr_throttled")==0||counter(output,"cpu.stat.usage_usec")>900000{t.Fatal("CPU throttle evidence missing or excessive usage")}
-	output=run("pids",false)
-	marker("pids",true)
+	output=run(pidsMode,false)
+	marker(pidsMode,true)
 	if counter(output,"pids.events.max")==0{t.Fatal("kernel task-limit rejection missing")}
 	output=run("memory",true)
 	marker("memory",false)

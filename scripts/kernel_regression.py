@@ -45,6 +45,21 @@ CASES = {
     "TestKernelGuardedStrictHostProfile": 65,
     "TestKernelGuardedResourceBudgets": 90,
     "TestKernelGuardedStorageBudget": 90,
+    "TestKernelAggregateParentAdmission": 45,
+    "TestKernelAggregateCPUConcurrent": 45,
+    "TestKernelAggregateMemoryConcurrent": 45,
+    "TestKernelAggregatePIDConcurrent": 45,
+    "TestKernelAggregateStoragePoolAdmission": 45,
+    "TestKernelAggregateStorageConcurrent": 45,
+    "TestKernelAggregateIOConcurrent": 60,
+    "TestKernelAggregateIOWriteConcurrent": 60,
+    "TestKernelHostDiscoveryIndependentDenial": 30,
+    "TestKernelHostContinuousObservation": 30,
+    "TestKernelHostDenialTelemetry": 30,
+    "TestKernelHostAuthorizedResponse": 30,
+    "TestKernelHostDevicePolicyDenial": 30,
+    "TestKernelHostBlockDevicePolicy": 30,
+    "TestKernelHostSysctlPolicy": 30,
 }
 # Subprocess entry points, not standalone assertions. Their parent tests invoke them.
 HELPERS = {

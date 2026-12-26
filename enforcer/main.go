@@ -5,6 +5,7 @@ package main
 //go:generate go run github.com/cilium/ebpf/cmd/bpf2go bpf gavel.bpf.c -- -I../headers
 
 import (
+	"context"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -77,6 +78,47 @@ type LinuxRuntimeEvent struct {
 }
 
 func main() {
+	if len(os.Args) >= 2 && (os.Args[1] == "host-sysctl-install" || os.Args[1] == "host-sysctl-verify") {
+		if len(os.Args) != 4 { log.Fatal("usage: gavel-enforcer host-sysctl-install|host-sysctl-verify CGROUP SYSCTL_NAME") }
+		if err := rlimit.RemoveMemlock(); err != nil { log.Fatal(err) }
+		var err error
+		if os.Args[1] == "host-sysctl-install" { err = installHostSysctlRule(os.Args[2], os.Args[3]) } else { err = verifyHostSysctlRule(os.Args[2], os.Args[3]) }
+		if err != nil { log.Fatalf("SYSCTL POLICY NOT CONFIRMED: %v", err) }
+		log.Printf("SYSCTL POLICY CONFIRMED: %s", hostSysctlPolicyID(os.Args[3])); return
+	}
+	if len(os.Args) >= 2 && (os.Args[1] == "host-device-install" || os.Args[1] == "host-device-events") {
+		if len(os.Args) != 6 { log.Fatal("usage: gavel-enforcer host-device-install|host-device-events CGROUP char|block MAJOR MINOR") }
+		r, err := parseHostDeviceRule(os.Args[3:]); if err != nil { log.Fatal(err) }
+		if err := rlimit.RemoveMemlock(); err != nil { log.Fatal(err) }
+		if os.Args[1] == "host-device-install" {
+			if err := installHostDeviceRule(os.Args[2], r); err != nil { log.Fatalf("DEVICE POLICY NOT CONFIRMED: %v", err) }
+			log.Printf("DEVICE POLICY PINNED: %s", r.policyID()); return
+		}
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM); defer cancel()
+		if err := observeHostDeviceRule(ctx, os.Args[2], r, os.Stdout); err != nil { log.Fatalf("DEVICE OBSERVATION FAILED: %v", err) }
+		return
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "host-response" {
+		r, err := parseHostResponse(os.Args[2:]); if err != nil { log.Fatal(err) }
+		parent, ok := resolveLinuxCgroupPath(); if !ok { log.Fatal("response cgroup parent unavailable") }
+		if err := executeHostResponse(parent, r); err != nil { log.Fatalf("HOST RESPONSE NOT CONFIRMED: %v", err) }
+		log.Printf("HOST RESPONSE CONFIRMED: %s %s cgroup_id=%d", r.Action, r.Name, r.CgroupID)
+		return
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "host-denials" {
+		if len(os.Args) != 2 { log.Fatal("usage: gavel-enforcer host-denials") }
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		if err := rlimit.RemoveMemlock(); err != nil { log.Fatal(err) }
+		if err := hostDenialsCommand(ctx, os.Stdout); err != nil { log.Fatalf("HOST DENIAL OBSERVATION FAILED: %v", err) }
+		return
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "host-observe" {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		if err := hostObserveCommand(ctx, os.Args[2:], os.Stdout); err != nil { log.Fatalf("HOST OBSERVATION FAILED: %v", err) }
+		return
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "run" {
 		if err := runGuardedAgent(os.Args[2:]); err != nil {
 			log.Fatalf("SECURITY BLOCKER: guarded agent run failed: %v", err)

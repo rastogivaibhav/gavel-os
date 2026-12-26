@@ -134,7 +134,7 @@ func TestKernelGuardedStrictHostProfile(t *testing.T) {
 	}
 	allow,deny := open(),open()
 	argv := func(mode string) []string {
-		return []string{exe,"-test.run=^TestGuardedHostProfilePayload$","-test.v","--","gavel-strict-probe",mode,root,allow.Addr().String(),deny.Addr().String(),exe}
+		return artexFixtureArgv(t, []string{exe,"-test.run=^TestGuardedHostProfilePayload$","-test.v","--","gavel-strict-probe",mode,root,allow.Addr().String(),deny.Addr().String(),exe})
 	}
 	count := func(l *net.TCPListener,n int) {
 		t.Helper()
@@ -152,7 +152,8 @@ func TestKernelGuardedStrictHostProfile(t *testing.T) {
 	t.Setenv("AWS_SECRET_ACCESS_KEY","synthetic")
 	t.Setenv("OPENAI_API_KEY","synthetic")
 	t.Setenv("PYTHONPATH","/synthetic")
-	control := exec.Command(exe,argv("control")[1:]...)
+	controlArgs := argv("control")
+	control := exec.Command(controlArgs[0],controlArgs[1:]...)
 	control.SysProcAttr = &syscall.SysProcAttr{Credential:&syscall.Credential{Uid:421361,Gid:421361}}
 	if out,err:=control.CombinedOutput();err!=nil||!strings.Contains(string(out),"PASS: TestGuardedHostProfilePayload"){t.Fatalf("unguarded control: %v %s",err,out)}
 	count(allow,1);count(deny,1)
@@ -161,6 +162,7 @@ func TestKernelGuardedStrictHostProfile(t *testing.T) {
 		if _,err:=os.Stat(path);err!=nil{continue}
 		read=append(read,path);if path!="/etc/ld.so.cache"{execute=append(execute,path)}
 	}
+	read,execute=artexFixturePaths(t,read,execute)
 	policy,err:=json.Marshal(guardedFilesystemPolicy{Read:read,Write:[]string{filepath.Join(root,"storage","work")},Execute:execute})
 	if err!=nil{t.Fatal(err)}
 	endpoints,err:=json.Marshal([]string{allow.Addr().String()})
