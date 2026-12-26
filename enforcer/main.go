@@ -78,6 +78,14 @@ type LinuxRuntimeEvent struct {
 }
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "host-denials" {
+		if len(os.Args) != 2 { log.Fatal("usage: gavel-enforcer host-denials") }
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		if err := rlimit.RemoveMemlock(); err != nil { log.Fatal(err) }
+		if err := hostDenialsCommand(ctx, os.Stdout); err != nil { log.Fatalf("HOST DENIAL OBSERVATION FAILED: %v", err) }
+		return
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "host-observe" {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
