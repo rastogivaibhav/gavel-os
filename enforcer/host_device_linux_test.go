@@ -70,7 +70,19 @@ func TestKernelHostDevicePolicyDenial(t *testing.T){
  if out,err:=control.CombinedOutput();err!=nil{t.Fatalf("positive control: %v %s",err,out)}
  if err:=installHostDeviceRule(cg,r);err!=nil{t.Fatal(err)}
  pins,scope,err:=hostDevicePins(cg,r);if err!=nil{t.Fatal(err)}
- defer func(){for _,name:=range []string{"link","events","lost"}{if err:=os.Remove(filepath.Join(pins,name));err!=nil{t.Error(err)}};if err:=os.Remove(pins);err!=nil{t.Error(err)}}()
+ var ownedEventsID ebpf.MapID
+ defer func(){
+  for _,name:=range []string{"link","events","lost"}{
+   path:=filepath.Join(pins,name)
+   if name=="events"&&ownedEventsID!=0{
+    m,err:=ebpf.LoadPinnedMap(path,nil);if err!=nil{t.Errorf("owned events cleanup lookup: %v",err);continue}
+    info,err:=m.Info();m.Close();if err!=nil{t.Error(err);continue}
+    id,ok:=info.ID();if !ok||id!=ownedEventsID{t.Errorf("refusing cleanup of unowned events pin: %d",id);continue}
+   }
+   if err:=os.Remove(path);err!=nil{t.Error(err)}
+  }
+  if err:=os.Remove(pins);err!=nil{t.Error(err)}
+ }()
  if err:=installHostDeviceRule(cg,r);err==nil{t.Fatal("overwrote immutable policy")}
  // Installer already returned and closed all its handles. Reopen the
  // persistent kernel source, then launch without guarded registration.
@@ -83,12 +95,47 @@ func TestKernelHostDevicePolicyDenial(t *testing.T){
   foreign,err:=ebpf.NewMap(&ebpf.MapSpec{Type:ebpf.RingBuf,MaxEntries:1<<16});if err!=nil{t.Fatal(err)}
   defer foreign.Close()
   pin:=filepath.Join(pins,"events")
+  mapID:=func(m *ebpf.Map) ebpf.MapID {
+   t.Helper()
+   info,err:=m.Info();if err!=nil{t.Fatal(err)}
+   id,ok:=info.ID();if !ok||id==0{t.Fatal("fixture map ID unavailable")}
+   return id
+  }
+  pinnedID:=func() (ebpf.MapID,error) {
+   m,err:=ebpf.LoadPinnedMap(pin,nil);if err!=nil{return 0,err}
+   defer m.Close()
+   info,err:=m.Info();if err!=nil{return 0,err}
+   id,ok:=info.ID();if !ok||id==0{return 0,errors.New("pinned fixture map ID unavailable")}
+   return id,nil
+  }
+  ownedID,foreignID:=mapID(source.events),mapID(foreign)
+  ownedEventsID=ownedID
+  if ownedID==foreignID{t.Fatal("foreign fixture unexpectedly shares owned map ID")}
+  // A map opened from a pin remembers its pinned path in cilium/ebpf.
+  // Pinning that same handle to the same path may be a no-op even after
+  // unlink. Obtain a fresh, unpinned handle to the live owned map by ID.
+  owned,err:=ebpf.NewMapFromID(ownedID);if err!=nil{t.Fatal(err)}
+  defer owned.Close()
+  if id,err:=pinnedID();err!=nil||id!=ownedID{t.Fatalf("initial owned pin mismatch: %d %v",id,err)}
   if err:=os.Remove(pin);err!=nil{t.Fatal(err)}
   defer func(){
-   if err:=os.Remove(pin);err!=nil&&!os.IsNotExist(err){t.Errorf("foreign pin cleanup: %v",err)}
-   if err:=source.events.Pin(pin);err!=nil{t.Errorf("restore owned events pin: %v",err)}
+   id,err:=pinnedID()
+   switch {
+   case err==nil&&id==foreignID:
+    if err:=os.Remove(pin);err!=nil{t.Errorf("foreign pin cleanup: %v",err);return}
+   case err==nil&&id==ownedID:
+    return
+   case errors.Is(err,os.ErrNotExist):
+    // Foreign pin creation may have failed before installing a pin.
+   default:
+    t.Errorf("refusing to remove unexpected fixture pin: id=%d err=%v",id,err);return
+   }
+   if err:=owned.Pin(pin);err!=nil{t.Errorf("restore owned events pin: %v",err);return}
+   if id,err:=pinnedID();err!=nil||id!=ownedID{t.Errorf("restored owned pin mismatch: %d %v",id,err);return}
+   t.Logf("KERNEL PROOF: restored events pin kernel map ID %d after removing foreign map ID %d",ownedID,foreignID)
   }()
   if err:=foreign.Pin(pin);err!=nil{t.Fatal(err)}
+  if id,err:=pinnedID();err!=nil||id!=foreignID{t.Fatalf("foreign pin mismatch: %d %v",id,err)}
   other,err:=openHostDeviceSource(cg,r)
   if other!=nil{other.close()}
   if err==nil||!strings.Contains(err.Error(),"device program map identity mismatch"){t.Fatalf("foreign telemetry map not specifically rejected: %v",err)}
