@@ -269,13 +269,21 @@ func matchHostDeviceMapIDs(ids []ebpf.MapID,events,lost ebpf.MapID)error{
 // Compare the kernel tag against the locally generated exact policy instruction
 // stream. Resolve symbolic jumps before hashing; map FDs are normalized by
 // cilium. This is a scoped fingerprint check, not cryptographic attestation.
+// cilium's register encoder accepts only the concrete LittleEndian and
+// BigEndian values, not binary.NativeEndian's distinct wrapper type.
+func hostDeviceInstructionByteOrder(native binary.ByteOrder) binary.ByteOrder {
+ if native.Uint16([]byte{1,0})==1{return binary.LittleEndian}
+ return binary.BigEndian
+}
+
 func verifyHostDeviceProgramTag(r hostDeviceRule,tag string)error{
  if err:=r.validate();err!=nil{return err}
  if tag==""||tag=="0000000000000000"{return fmt.Errorf("device program tag unavailable")}
  ins:=hostDeviceInstructions(r)
+ order:=hostDeviceInstructionByteOrder(binary.NativeEndian)
  var encoded bytes.Buffer
- if err:=ins.Marshal(&encoded,binary.NativeEndian);err!=nil{return fmt.Errorf("encode expected device program: %w",err)}
- match,err:=ins.HasTag(tag,binary.NativeEndian)
+ if err:=ins.Marshal(&encoded,order);err!=nil{return fmt.Errorf("encode expected device program: %w",err)}
+ match,err:=ins.HasTag(tag,order)
  if err!=nil{return fmt.Errorf("hash expected device program: %w",err)}
  if !match{return fmt.Errorf("device program tag mismatch")}
  return nil

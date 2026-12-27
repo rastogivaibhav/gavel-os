@@ -216,9 +216,10 @@ func TestHostDeviceMapIdentity(t *testing.T){
 func TestHostDeviceProgramTag(t *testing.T){
  r:=hostDeviceRule{2,1,5}
  ins:=hostDeviceInstructions(r)
+ order:=hostDeviceInstructionByteOrder(binary.NativeEndian)
  var encoded bytes.Buffer
- if err:=ins.Marshal(&encoded,binary.NativeEndian);err!=nil{t.Fatal(err)}
- tag,err:=ins.Tag(binary.NativeEndian);if err!=nil{t.Fatal(err)}
+ if err:=ins.Marshal(&encoded,order);err!=nil{t.Fatal(err)}
+ tag,err:=ins.Tag(order);if err!=nil{t.Fatal(err)}
  for _,tc:=range []struct{name string; rule hostDeviceRule; tag string; valid bool}{
   {"matching",r,tag,true},
   {"wrong kind",hostDeviceRule{1,1,5},tag,false},
@@ -227,4 +228,17 @@ func TestHostDeviceProgramTag(t *testing.T){
   {"missing",r,"",false},
   {"zero",r,"0000000000000000",false},
  }{t.Run(tc.name,func(t *testing.T){if (verifyHostDeviceProgramTag(tc.rule,tc.tag)==nil)!=tc.valid{t.Fatal("unexpected program tag verdict")}})}
+}
+
+func TestHostDeviceInstructionByteOrder(t *testing.T){
+ for _,native:=range []binary.ByteOrder{binary.LittleEndian,binary.BigEndian,binary.NativeEndian}{
+  order:=hostDeviceInstructionByteOrder(native)
+  if order!=binary.LittleEndian&&order!=binary.BigEndian{t.Fatal("unsupported encoder byte order")}
+  if order.Uint16([]byte{1,0})!=native.Uint16([]byte{1,0}){t.Fatal("host byte order mismatch")}
+  ins:=hostDeviceInstructions(hostDeviceRule{2,1,5})
+  var encoded bytes.Buffer
+  if err:=ins.Marshal(&encoded,order);err!=nil{t.Fatal(err)}
+  tag,err:=ins.Tag(order);if err!=nil{t.Fatal(err)}
+  match,err:=ins.HasTag(tag,order);if err!=nil||!match{t.Fatalf("tag round trip: %t %v",match,err)}
+ }
 }
