@@ -4,6 +4,8 @@ package main
 
 import (
  "encoding/binary"
+ "bytes"
+ "github.com/cilium/ebpf/link"
  "errors"
  "os"
  "os/exec"
@@ -88,6 +90,16 @@ func TestKernelHostDevicePolicyDenial(t *testing.T){
  // persistent kernel source, then launch without guarded registration.
  source,err:=openHostDeviceSource(cg,r);if err!=nil{t.Fatal(err)}
  defer source.close()
+ // Compare actual attached kernel metadata against a different exact policy.
+ pinned,err:=link.LoadPinnedLink(filepath.Join(pins,"link"),nil);if err!=nil{t.Fatal(err)}
+ defer pinned.Close()
+ li,err:=pinned.Info();if err!=nil{t.Fatal(err)}
+ program,err:=ebpf.NewProgramFromID(li.Program);if err!=nil{t.Fatal(err)}
+ defer program.Close()
+ pi,err:=program.Info();if err!=nil{t.Fatal(err)}
+ if err:=verifyHostDeviceProgramTag(r,pi.Tag);err!=nil{t.Fatal(err)}
+ if err:=verifyHostDeviceProgramTag(hostDeviceRule{2,1,3},pi.Tag);err==nil||!strings.Contains(err.Error(),"tag mismatch"){t.Fatalf("wrong exact policy tag not rejected: %v",err)}
+ t.Log("KERNEL PROOF: attached device program tag matches exact policy and rejects different device identity")
  // Substitute only the telemetry pin, never the enforcement link. The
  // identical-shape foreign map must be refused; restore the owned pin
  // before running the existing observed-effect controls.
@@ -199,4 +211,20 @@ func TestHostDeviceMapIdentity(t *testing.T){
   {"duplicate",[]ebpf.MapID{10,10},10,10,false},
   {"zero",[]ebpf.MapID{0,20},0,20,false},
  }{t.Run(tc.name,func(t *testing.T){if (matchHostDeviceMapIDs(tc.ids,tc.events,tc.lost)==nil)!=tc.valid{t.Fatal("unexpected map identity verdict")}})}
+}
+
+func TestHostDeviceProgramTag(t *testing.T){
+ r:=hostDeviceRule{2,1,5}
+ ins:=hostDeviceInstructions(r)
+ var encoded bytes.Buffer
+ if err:=ins.Marshal(&encoded,binary.NativeEndian);err!=nil{t.Fatal(err)}
+ tag,err:=ins.Tag(binary.NativeEndian);if err!=nil{t.Fatal(err)}
+ for _,tc:=range []struct{name string; rule hostDeviceRule; tag string; valid bool}{
+  {"matching",r,tag,true},
+  {"wrong kind",hostDeviceRule{1,1,5},tag,false},
+  {"wrong major",hostDeviceRule{2,2,5},tag,false},
+  {"wrong minor",hostDeviceRule{2,1,3},tag,false},
+  {"missing",r,"",false},
+  {"zero",r,"0000000000000000",false},
+ }{t.Run(tc.name,func(t *testing.T){if (verifyHostDeviceProgramTag(tc.rule,tc.tag)==nil)!=tc.valid{t.Fatal("unexpected program tag verdict")}})}
 }

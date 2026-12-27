@@ -4,6 +4,7 @@ package main
 
 import (
  "context"
+ "bytes"
  "encoding/binary"
  "encoding/json"
  "errors"
@@ -199,7 +200,7 @@ func openHostDeviceSource(cg string,r hostDeviceRule)(*hostDeviceSource,error){
  s.lostMap,err=ebpf.LoadPinnedMap(filepath.Join(pins,"lost"),nil);if err!=nil{s.close();return nil,err}
  // Bind the telemetry pins to the actual attached program, not just
  // the pin directory name or map type. Missing kernel metadata fails closed.
- if err:=verifyHostDeviceMaps(info.Program,s.events,s.lostMap);err!=nil{s.close();return nil,err}
+ if err:=verifyHostDeviceMaps(info.Program,s.events,s.lostMap,r);err!=nil{s.close();return nil,err}
  s.reader,err=ringbuf.NewReader(s.events);if err!=nil{s.close();return nil,err}
  return s,nil
 }
@@ -245,11 +246,12 @@ func observeHostDeviceRule(ctx context.Context,cg string,r hostDeviceRule,output
  return nil
 }
 
-func verifyHostDeviceMaps(program ebpf.ProgramID,events,lost *ebpf.Map)error{
+func verifyHostDeviceMaps(program ebpf.ProgramID,events,lost *ebpf.Map,r hostDeviceRule)error{
  p,err:=ebpf.NewProgramFromID(program);if err!=nil{return err}
  defer p.Close()
  pi,err:=p.Info();if err!=nil{return err}
  if pi.Type!=ebpf.CGroupDevice{return fmt.Errorf("device program type mismatch")}
+ if err:=verifyHostDeviceProgramTag(r,pi.Tag);err!=nil{return err}
  ids,ok:=pi.MapIDs();if !ok{return fmt.Errorf("device program map identities unavailable")}
  ei,err:=events.Info();if err!=nil{return err}
  li,err:=lost.Info();if err!=nil{return err}
@@ -261,5 +263,20 @@ func verifyHostDeviceMaps(program ebpf.ProgramID,events,lost *ebpf.Map)error{
 func matchHostDeviceMapIDs(ids []ebpf.MapID,events,lost ebpf.MapID)error{
  if events==0||lost==0||events==lost||len(ids)!=2{return fmt.Errorf("device program map identity mismatch")}
  if !((ids[0]==events&&ids[1]==lost)||(ids[0]==lost&&ids[1]==events)){return fmt.Errorf("device program map identity mismatch")}
+ return nil
+}
+
+// Compare the kernel tag against the locally generated exact policy instruction
+// stream. Resolve symbolic jumps before hashing; map FDs are normalized by
+// cilium. This is a scoped fingerprint check, not cryptographic attestation.
+func verifyHostDeviceProgramTag(r hostDeviceRule,tag string)error{
+ if err:=r.validate();err!=nil{return err}
+ if tag==""||tag=="0000000000000000"{return fmt.Errorf("device program tag unavailable")}
+ ins:=hostDeviceInstructions(r)
+ var encoded bytes.Buffer
+ if err:=ins.Marshal(&encoded,binary.NativeEndian);err!=nil{return fmt.Errorf("encode expected device program: %w",err)}
+ match,err:=ins.HasTag(tag,binary.NativeEndian)
+ if err!=nil{return fmt.Errorf("hash expected device program: %w",err)}
+ if !match{return fmt.Errorf("device program tag mismatch")}
  return nil
 }
