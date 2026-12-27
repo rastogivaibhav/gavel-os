@@ -151,6 +151,7 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	pinned := false
 	pinName := filepath.Base(cg)
 	var launchRecord *guardedLaunchRecord
+	var cleanupJournal guardedRecoveryJournal
 	defer func() {
 		if started && !terminated {
 			log.Printf("SECURITY CRITICAL: workload may survive supervisor termination in %s; kernel BPF link remains pinned for independent recovery", cg)
@@ -172,7 +173,10 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 				resultErr = fmt.Errorf("SECURITY BLOCKER: launch cleanup not empty: %w", err)
 				return
 			}
-			if err := writeGuardedRecoveryReceipt(id); err != nil {
+			cleanupJournal,err=newGuardedRecoveryJournal(id,launchRecord)
+			if err!=nil{resultErr=err;return}
+			if _,err:=readGuardedRecoveryBinding(cleanupJournal,false);err!=nil{resultErr=err;return}
+			if err := writeGuardedRecoveryJournal(cleanupJournal); err != nil {
 				resultErr = fmt.Errorf("SECURITY BLOCKER: journal launch cleanup: %w", err)
 				return
 			}
@@ -188,11 +192,7 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 			return
 		}
 		if launchRecord != nil {
-			if err := clearGuardedLaunchRecord(launchRecord.Identity, launchRecord); err != nil {
-				resultErr = fmt.Errorf("SECURITY BLOCKER: clear launch provenance: %w", err)
-				return
-			}
-			if err := clearGuardedRecoveryReceipt(pinName); err != nil {
+			if err := finishGuardedRecoveryJournal(cleanupJournal,nil); err != nil {
 				resultErr = fmt.Errorf("SECURITY BLOCKER: clear launch cleanup receipt: %w", err)
 			}
 		}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -35,13 +36,20 @@ func TestKernelGuardedRecoveryInterruption(t *testing.T) {
 	if os.Geteuid() != 0 { t.Fatal("requires root") }
 	parent := "/sys/fs/cgroup"
 	t.Setenv("GAVEL_CGROUP_PATH", parent)
-	for _, tc := range []struct{ point string; remaining int; removed bool }{
-		{"receipt", 4, false},
-		{"unpin:_udp6", 3, false},
-		{"all-unpinned", 0, false},
-		{"cgroup-removed", 0, true},
+	for _, tc := range []struct{ point string; remaining int; removed bool; bound bool }{
+		{"receipt", 4, false,false},
+		{"unpin:_udp6", 3, false,false},
+		{"all-unpinned", 0, false,false},
+		{"cgroup-removed", 0, true,false},
+		{"receipt",4,false,true},
+		{"unpin:_udp6",3,false,true},
+		{"all-unpinned",0,false,true},
+		{"cgroup-removed",0,true,true},
+		{"provenance-finalizing",0,true,true},
+		{"launch-record-removed",0,true,true},
 	} {
-		t.Run(tc.point, func(t *testing.T) {
+		label:=tc.point;if tc.bound{label="bound-"+label}
+		t.Run(label, func(t *testing.T) {
 			cg, err := os.MkdirTemp(parent, "gavel-agent-")
 			if err != nil { t.Fatal(err) }
 			name := filepath.Base(cg)
@@ -54,11 +62,24 @@ func TestKernelGuardedRecoveryInterruption(t *testing.T) {
 					if err := unpinGuardedEnforcer(name); err != nil { t.Error(err); return }
 					if err := os.Remove(cg); err != nil { t.Error(err) }
 				}
+				if tc.bound{if err:=os.Remove(guardedLaunchRecordPath(name));err!=nil&&!os.IsNotExist(err){t.Error(err)}}
 				if err := clearGuardedRecoveryReceipt(name); err != nil { t.Error(err) }
 			}()
 			ip, err := parseIPv4("127.0.0.2")
 			if err != nil { t.Fatal(err) }
 			if _, err := attachPinnedGuardedEnforcer(cg, LinuxEnforcerConfig{ProtectAll:true, BlockedIPv4:[]uint32{ip}}); err != nil { t.Fatal(err) }
+			var record guardedLaunchRecord
+			if tc.bound{
+				lease,err:=acquireGuardedLifecycleLease(name);if err!=nil{t.Fatal(err)}
+				id,err:=guardedRecoveryIdentity(parent,name);if err!=nil{lease.Close();t.Fatal(err)}
+				boot,err:=currentGuardedBootIdentity(parent);if err!=nil{lease.Close();t.Fatal(err)}
+				// Synthetic provenance exercises the real journal protocol;
+				// actual supervisor provenance is covered by the orphan tests.
+				record=guardedLaunchRecord{1,boot.BootID,id,guardedPolicySchema,"sha256:"+strings.Repeat("a",64)}
+				published,err:=publishGuardedLaunchRecordAt(guardedLifecycleRoot,record)
+				closeErr:=lease.Close()
+				if err!=nil||!published||closeErr!=nil{t.Fatalf("publish fixture provenance: %v %v",err,closeErr)}
+			}
 			fd, err := os.Open(cg)
 			if err != nil { t.Fatal(err) }
 			defer fd.Close()
@@ -83,6 +104,21 @@ func TestKernelGuardedRecoveryInterruption(t *testing.T) {
 			} else if err := waitProtectedCgroupEmpty(cg, 0); err != nil { t.Fatal(err) }
 			receipt, err := readGuardedRecoveryReceipt(name)
 			if err != nil || receipt == nil { t.Fatalf("missing receipt: %v", err) }
+			if tc.bound{
+				if receipt.Version!=2||receipt.identity()!=record.Identity||receipt.Schema!=record.Schema||receipt.Digest!=record.Digest||receipt.BootID!=record.BootID{t.Fatal("receipt did not bind fixture provenance")}
+				if receipt.Finalizing!=(tc.point=="provenance-finalizing"||tc.point=="launch-record-removed"){t.Fatal("unexpected finalizing phase")}
+				if tc.point=="receipt"{
+					path:=guardedLaunchRecordPath(name)
+					original,err:=os.ReadFile(path);if err!=nil{t.Fatal(err)}
+					for _,bad:=range [][]byte{nil,[]byte("{"),[]byte(strings.Replace(string(original),record.Digest,"sha256:"+strings.Repeat("b",64),1))}{
+						if bad==nil{if err:=os.Remove(path);err!=nil{t.Fatal(err)}}else{if err:=os.WriteFile(path,bad,0600);err!=nil{t.Fatal(err)}}
+						if _,err:=sweepGuardedCandidate(parent,name);err==nil{t.Fatal("inconsistent bound receipt accepted")}
+						for _,suffix:=range guardedNetworkPinSuffixes{if _,err:=os.Lstat(base+suffix);err!=nil{t.Fatalf("pin removed on mismatch: %v",err)}}
+						if err:=os.WriteFile(path,original,0600);err!=nil{t.Fatal(err)}
+					}
+					t.Log("KERNEL PROOF: bound recovery refused absent, malformed and changed launch evidence; all pins retained")
+				}
+			}else if receipt.Version!=1{t.Fatal("legacy recovery incorrectly bound")}
 			count := 0
 			for _, suffix := range guardedNetworkPinSuffixes {
 				if _, err := os.Lstat(base+suffix); os.IsNotExist(err) { continue } else if err != nil { t.Fatal(err) }
@@ -99,7 +135,8 @@ func TestKernelGuardedRecoveryInterruption(t *testing.T) {
 				if _, err := os.Lstat(base+suffix); !os.IsNotExist(err) { t.Fatalf("residual pin: %v",err) }
 			}
 			if _, err := os.Stat(recoveryReceiptPath(name)); !os.IsNotExist(err) { t.Fatalf("residual receipt: %v",err) }
-			t.Logf("KERNEL PROOF: real recovery SIGKILL at %s; payload terminated before unpin; retry cleared all state",tc.point)
+			if _,err:=os.Lstat(guardedLaunchRecordPath(name));!os.IsNotExist(err){t.Fatalf("residual provenance: %v",err)}
+			t.Logf("KERNEL PROOF: real recovery SIGKILL at %s; payload terminated before unpin; retry cleared all state (bound=%t)",tc.point,tc.bound)
 		})
 	}
 }
