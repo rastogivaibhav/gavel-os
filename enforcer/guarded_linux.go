@@ -48,6 +48,8 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	if err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: host profile: %w", err)
 	}
+	baseline,err:=guardedHostBaselineFromEnv()
+	if err!=nil{return fmt.Errorf("SECURITY BLOCKER: host baseline contract: %w",err)}
 	aggregate, err := aggregateParentFromEnv(strict)
 	if err != nil { return fmt.Errorf("SECURITY BLOCKER: aggregate parent contract: %w",err) }
 	budget, err := guardedResourceBudgetFromEnv(strict)
@@ -112,7 +114,7 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 		return fmt.Errorf("SECURITY BLOCKER: cannot prepare syscall policy: %w", err)
 	}
 	defer filter.Close()
-	digest, err := guardedPolicyDigestWithContracts(config, uid, gid, preflight.PolicySource, fsArgs, filter, budget, aggregate)
+	digest, err := guardedPolicyDigestWithHostBaseline(config, uid, gid, preflight.PolicySource, fsArgs, filter, budget, aggregate, baseline)
 	if err != nil { return fmt.Errorf("SECURITY BLOCKER: policy digest: %w", err) }
 	if approval != "" {
 		if err := verifyGuardedApprovedDigest(approval, digest); err != nil {
@@ -125,6 +127,9 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 
 	if err := validateGuardedCgroup(preflight.CgroupPath); err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: untrusted cgroup parent: %w", err)
+	}
+	if baseline!=nil{
+		if err:=baseline.verify(preflight.CgroupPath);err!=nil{return fmt.Errorf("SECURITY BLOCKER: host baseline: %w",err)}
 	}
 	if err := aggregate.verify(preflight.CgroupPath,budget); err != nil { return fmt.Errorf("SECURITY BLOCKER: aggregate parent: %w",err) }
 	cg, err := os.MkdirTemp(preflight.CgroupPath, "gavel-agent-")
@@ -225,7 +230,7 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	}
 	pinned = true
 	log.Printf("persistent protected kernel link pinned at %s", pin)
-	log.Printf("guarded_policy_snapshot schema=%s digest=%s cgroup=%s uid=%d gid=%d source=%s", guardedPolicySchemaForAggregate(aggregate), digest, cg, uid, gid, preflight.PolicySource)
+	log.Printf("guarded_policy_snapshot schema=%s digest=%s cgroup=%s uid=%d gid=%d source=%s", guardedPolicySchemaForBaseline(aggregate,baseline), digest, cg, uid, gid, preflight.PolicySource)
 
 	cgfd, err := os.Open(cg)
 	if err != nil {
@@ -320,7 +325,7 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	if err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: launch provenance boot identity: %w", err)
 	}
-	record := guardedLaunchRecord{Version: 1, BootID: boot.BootID, Identity: id, Schema: guardedPolicySchemaForAggregate(aggregate), Digest: digest}
+	record := guardedLaunchRecord{Version: 1, BootID: boot.BootID, Identity: id, Schema: guardedPolicySchemaForBaseline(aggregate,baseline), Digest: digest}
 	published, err := publishGuardedLaunchRecordAt(guardedLifecycleRoot, record)
 	if published {
 		launchRecord = &record
@@ -331,6 +336,9 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	verified, err := readGuardedLaunchRecord(id)
 	if err != nil || verified == nil || *verified != record {
 		return fmt.Errorf("SECURITY BLOCKER: launch provenance readback mismatch: %v", err)
+	}
+	if baseline!=nil{
+		if err:=baseline.verify(preflight.CgroupPath);err!=nil{return fmt.Errorf("SECURITY BLOCKER: pre-spawn host baseline: %w",err)}
 	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: protected process could not be spawned inside cgroup: %w", err)
@@ -436,6 +444,7 @@ func guardedWorkloadEnvironment(env []string) []string {
 			strings.HasPrefix(entry, "NLSPATH=") ||
 			strings.HasPrefix(entry, "TZDIR=") ||
 			strings.HasPrefix(entry, guardedHostProfileEnv+"=") ||
+			strings.HasPrefix(entry, guardedHostBaselineEnv+"=") ||
 			strings.HasPrefix(entry, guardedCPUBudgetEnv+"=") ||
 			strings.HasPrefix(entry, guardedMemoryBudgetEnv+"=") ||
 			strings.HasPrefix(entry, guardedPidsBudgetEnv+"=") ||

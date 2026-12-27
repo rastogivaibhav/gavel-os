@@ -18,6 +18,7 @@ import (
 const guardedPolicySchema = "gavel-guarded-policy-v1"
 const guardedExpectedDigestEnv = "GAVEL_AGENT_EXPECTED_POLICY_DIGEST"
 const guardedAggregatePolicySchema = "gavel-guarded-policy-v5-strict-aggregate"
+const guardedHostBaselinePolicySchema = "gavel-guarded-policy-v6-host-baseline"
 
 // This is a versioned digest of the effective launch configuration, not
 // attestation of the kernel, executable, mounted filesystem or trusted host.
@@ -40,6 +41,8 @@ type guardedPolicySnapshot struct {
 	WorkingDirectory string `json:",omitempty"`
 	ResourceBudget *guardedResourceBudget `json:",omitempty"`
 	AggregateParent *aggregateParentPolicy `json:",omitempty"`
+	BaseSchema string `json:",omitempty"`
+	HostBaseline *hostBaselinePolicy `json:",omitempty"`
 }
 
 func guardedPolicyDigest(config LinuxEnforcerConfig, uid,gid uint32, source string, fsArgs []string, filter *os.File)(string,error){
@@ -82,6 +85,16 @@ func guardedPolicySchemaForAggregate(p *aggregateParentPolicy)string{
 }
 
 func guardedPolicyDigestWithContracts(config LinuxEnforcerConfig, uid,gid uint32, source string, fsArgs []string, filter *os.File, budget *guardedResourceBudget, aggregate *aggregateParentPolicy)(string,error){
+ baseline,err:=guardedHostBaselineFromEnv();if err!=nil{return "",err}
+ return guardedPolicyDigestWithHostBaseline(config,uid,gid,source,fsArgs,filter,budget,aggregate,baseline)
+}
+
+func guardedPolicySchemaForBaseline(aggregate *aggregateParentPolicy,baseline *hostBaselinePolicy)string{
+ if baseline!=nil{return guardedHostBaselinePolicySchema}
+ return guardedPolicySchemaForAggregate(aggregate)
+}
+
+func guardedPolicyDigestWithHostBaseline(config LinuxEnforcerConfig, uid,gid uint32, source string, fsArgs []string, filter *os.File, budget *guardedResourceBudget, aggregate *aggregateParentPolicy, baseline *hostBaselinePolicy)(string,error){
 	if filter==nil || !config.ProtectAll || len(config.MonitoredPIDs)!=0 {
 		return "",fmt.Errorf("expected resolved guarded configuration and sealed filter")
 	}
@@ -122,7 +135,16 @@ func guardedPolicyDigestWithContracts(config LinuxEnforcerConfig, uid,gid uint32
 	} else if budget != nil || aggregate != nil {
 		return "",fmt.Errorf("resource budget and aggregate contract require strict profile")
 	}
-	raw,err:=json.Marshal(snapshot);if err!=nil{return "",err}
+ if baseline!=nil{
+  // SC06 will compose remote authority; do not silently extend it here.
+  if source!="local_env"{return "",fmt.Errorf("host baseline currently requires local policy authority")}
+  if err:=baseline.validate();err!=nil{return "",err}
+  if aggregate!=nil&&aggregate.Path!=baseline.Parent{return "",fmt.Errorf("host baseline and aggregate parent mismatch")}
+  snapshot.BaseSchema=snapshot.Schema
+  snapshot.Schema=guardedHostBaselinePolicySchema
+  snapshot.HostBaseline=baseline
+ }
+ raw,err:=json.Marshal(snapshot);if err!=nil{return "",err}
 	sum:=sha256.Sum256(raw)
 	return "sha256:"+hex.EncodeToString(sum[:]),nil
 }

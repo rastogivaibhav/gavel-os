@@ -4,6 +4,7 @@ package main
 
 import (
  "encoding/binary"
+ "encoding/json"
  "bytes"
  "github.com/cilium/ebpf/link"
  "errors"
@@ -103,14 +104,22 @@ func prepareGuardedDevicePrecedenceFixture(t *testing.T,cg,exe string)func(strin
  }{t.Setenv(key,value)}
  // Explicitly select the existing non-strict guarded profile for this
  // bounded device test, without changing production defaults or controls.
- for _,key:=range []string{guardedHostProfileEnv,guardedFilesystemEnv,guardedFilesystemProfileEnv,guardedNetProfileEnv,guardedTCPAllowEnv,aggregateParentEnv,guardedCPUBudgetEnv,guardedMemoryBudgetEnv,guardedPidsBudgetEnv,guardedStorageRootEnv,guardedStorageBytesEnv,guardedStorageInodesEnv,guardedExpectedDigestEnv}{
+ for _,key:=range []string{guardedHostProfileEnv,guardedFilesystemEnv,guardedFilesystemProfileEnv,guardedNetProfileEnv,guardedTCPAllowEnv,aggregateParentEnv,guardedCPUBudgetEnv,guardedMemoryBudgetEnv,guardedPidsBudgetEnv,guardedStorageRootEnv,guardedStorageBytesEnv,guardedStorageInodesEnv,guardedExpectedDigestEnv,guardedHostBaselineEnv}{
   t.Setenv(key,"");if err:=os.Unsetenv(key);err!=nil{t.Fatal(err)}
  }
  argv:=[]string{exe,"-test.run=^TestHostGuardedDevicePrecedenceProbe$","-test.v","--","guarded-device-precedence-fixture",proof}
  return func(want string){
   t.Helper()
   if _,err:=os.Lstat(proof);!os.IsNotExist(err){t.Fatalf("unexpected stale proof: %v",err)}
-  if err:=runGuardedAgent(argv);err!=nil{t.Fatalf("actual guarded launcher (%s): %v",want,err)}
+  launchErr:=runGuardedAgent(argv)
+  if strings.HasPrefix(want,"refuse:"){
+   reason:=strings.TrimPrefix(want,"refuse:")
+   if launchErr==nil||!strings.Contains(launchErr.Error(),reason){t.Fatalf("expected admission refusal %s: %v",reason,launchErr)}
+   if _,err:=os.Lstat(proof);!os.IsNotExist(err){t.Fatalf("refused admission produced payload proof: %v",err)}
+   t.Logf("KERNEL PROOF: mandatory baseline refused before payload: %s",reason)
+   return
+  }
+  if launchErr!=nil{t.Fatalf("actual guarded launcher (%s): %v",want,launchErr)}
   raw,err:=os.ReadFile(proof);if err!=nil{t.Fatal(err)}
   lines:=strings.Split(strings.TrimSpace(string(raw)),"\n")
   prefix:="0::/"+rel+"/"
@@ -142,6 +151,10 @@ func TestKernelHostDevicePolicyDenial(t *testing.T){
  if out,err:=control.CombinedOutput();err!=nil{t.Fatalf("positive control: %v %s",err,out)}
  guardedDeviceProof:=prepareGuardedDevicePrecedenceFixture(t,cg,exe)
  guardedDeviceProof("allowed")
+ baseline:=hostBaselinePolicy{Parent:cg,Device:r,Sysctl:"kernel/hostname"}
+ encodeBaseline:=func(p hostBaselinePolicy)string{raw,err:=json.Marshal(p);if err!=nil{t.Fatal(err)};return string(raw)}
+ t.Setenv(guardedHostBaselineEnv,encodeBaseline(baseline))
+ guardedDeviceProof("refuse:required sysctl policy")
  if err:=installHostDeviceRule(cg,r);err!=nil{t.Fatal(err)}
  pins,scope,err:=hostDevicePins(cg,r);if err!=nil{t.Fatal(err)}
  var ownedEventsID ebpf.MapID
@@ -275,7 +288,24 @@ func TestKernelHostDevicePolicyDenial(t *testing.T){
  // the read; this phase changes only the independent parent device hook.
  verified,err:=openHostDeviceSource(cg,r);if err!=nil{t.Fatal(err)}
  verified.close()
+ // Preserve the already-qualified non-opt-in precedence comparison.
+ if err:=os.Unsetenv(guardedHostBaselineEnv);err!=nil{t.Fatal(err)}
  guardedDeviceProof("denied")
+ // Explicit baseline admission requires both independent policies.
+ t.Setenv(guardedHostBaselineEnv,encodeBaseline(baseline))
+ guardedDeviceProof("refuse:required sysctl policy")
+ if err:=installHostSysctlRule(cg,baseline.Sysctl);err!=nil{t.Fatal(err)}
+ sysctlPin,_,err:=hostSysctlPin(cg,baseline.Sysctl);if err!=nil{t.Fatal(err)}
+ defer func(){if err:=os.Remove(sysctlPin);err!=nil{t.Error(err)}}()
+ wrong:=baseline;wrong.Device=hostDeviceRule{2,1,3}
+ t.Setenv(guardedHostBaselineEnv,encodeBaseline(wrong))
+ guardedDeviceProof("refuse:required device policy")
+ wrong=baseline;wrong.Parent=filepath.Dir(cg)
+ t.Setenv(guardedHostBaselineEnv,encodeBaseline(wrong))
+ guardedDeviceProof("refuse:host baseline parent mismatch")
+ t.Setenv(guardedHostBaselineEnv,encodeBaseline(baseline))
+ guardedDeviceProof("denied")
+ t.Log("KERNEL PROOF: declared shared baseline rejects missing and mismatched policies before payload; matching device/sysctl policies admit guarded workload")
  t.Log("KERNEL PROOF: verified independent parent device deny overrides the otherwise permitted guarded workload read; allowed device write still succeeds")
 }
 

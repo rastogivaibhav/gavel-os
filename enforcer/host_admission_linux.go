@@ -75,9 +75,8 @@ func hostAdmissionCommand(r hostAdmissionRequest)(*exec.Cmd,error){
  if err:=r.validate();err!=nil{return nil,err}
  if err:=trustedAdmissionExecutable(r.Argv[0]);err!=nil{return nil,err}
  cg,err:=admissionSlicePath(r.Slice);if err!=nil{return nil,err}
- if err:=verifyHostSysctlRule(cg,r.Sysctl);err!=nil{return nil,fmt.Errorf("required sysctl policy absent: %w",err)}
- device,err:=openHostDeviceSource(cg,r.Device);if err!=nil{return nil,fmt.Errorf("required device policy absent: %w",err)}
- device.close()
+ baseline:=hostBaselinePolicy{Parent:cg,Device:r.Device,Sysctl:r.Sysctl}
+ if err:=baseline.verify(cg);err!=nil{return nil,err}
  args:=[]string{"--quiet","--wait","--collect","--expand-environment=no","--service-type=exec","--slice="+r.Slice,
   "--property=User="+strconv.FormatUint(uint64(r.UID),10),
   "--property=Group="+strconv.FormatUint(uint64(r.GID),10),
