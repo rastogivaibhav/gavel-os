@@ -113,6 +113,7 @@ func recoverGuardedCandidateWithCheckpoint(parent, name string, checkpoint func(
 		return "", fmt.Errorf("no pins or recovery receipt; cannot attribute cgroup")
 	}
 	if _, err := os.Lstat(cg); os.IsNotExist(err) && !present && receipt != nil {
+		if err := clearGuardedLaunchRecord(*receipt, nil); err != nil { return "", err }
 		if err := clearGuardedRecoveryReceipt(name); err != nil { return "", err }
 		return "gone", nil
 	}
@@ -144,6 +145,7 @@ func recoverGuardedCandidateWithCheckpoint(parent, name string, checkpoint func(
 	if checkpoint != nil { checkpoint("all-unpinned") }
 	if err := os.Remove(cg); err != nil { return "", err }
 	if checkpoint != nil { checkpoint("cgroup-removed") }
+	if err := clearGuardedLaunchRecord(id, nil); err != nil { return "", err }
 	if err := clearGuardedRecoveryReceipt(name); err != nil { return "", err }
 	return "recovered", nil
 }

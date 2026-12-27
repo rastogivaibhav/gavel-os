@@ -58,6 +58,7 @@ func TestEnforcementFaultSupervisor(t *testing.T) {
 	expected := ""
 	var checkpoint func(string) error
 	var pinCount int
+	var provenanceCollision string
 	switch mode {
 	case "privilege":
 		mask := readEffectiveCapabilityMask()
@@ -83,15 +84,44 @@ func TestEnforcementFaultSupervisor(t *testing.T) {
 		checkpoint = func(path string) error {
 			pinCount++
 			if _, err := os.Stat(path); err != nil { return err }
+			name := filepath.Base(path)
+			for _, suffix := range guardedNetworkPinSuffixes {
+				if suffix != "" && strings.HasSuffix(name, suffix) { name = strings.TrimSuffix(name, suffix); break }
+			}
+			if _, err := os.Lstat(guardedLaunchRecordPath(name)); !os.IsNotExist(err) {
+				return fmt.Errorf("partial pin must not publish launch provenance: %v", err)
+			}
 			t.Logf("KERNEL PROOF: installed pin %d: %s", pinCount, path)
 			if pinCount == 2 { return denyTestBPFCommand(uint32(unix.BPF_OBJ_PIN)) }
 			return nil
 		}
+	case "provenance-publication":
+		expected = "publish launch provenance"
+		checkpoint = func(path string) error {
+			if !strings.HasSuffix(path, "_udp6") { return nil }
+			name := strings.TrimSuffix(filepath.Base(path), "_udp6")
+			path := guardedLaunchRecordPath(name)
+			f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+			if err != nil { return err }
+			provenanceCollision = path
+			if _, err := f.WriteString("synthetic foreign evidence"); err != nil { f.Close(); return err }
+			return f.Close()
+		}
+		defer func() {
+			if provenanceCollision == "" { return }
+			if err := os.Remove(provenanceCollision); err != nil { t.Error(err) }
+		}()
 	case "healthy":
 	default:
 		t.Fatal("unknown fixture mode")
 	}
 	err := runGuardedAgentWithPinCheckpoint([]string{"/bin/sh", "-c", "printf parent > \"$1.parent\"; (printf descendant > \"$1.child\") & wait", "sh", marker}, "", checkpoint)
+	if mode == "provenance-publication" {
+		raw, readErr := os.ReadFile(provenanceCollision)
+		if readErr != nil || string(raw) != "synthetic foreign evidence" {
+			t.Fatalf("publication collision overwritten or removed: %q %v", raw, readErr)
+		}
+	}
 	if mode == "partial-pin" && pinCount != 2 { t.Fatalf("expected two real pins before injected failure, got %d", pinCount) }
 	if mode == "healthy" {
 		if err != nil {
@@ -143,6 +173,13 @@ func TestKernelGuardedEnforcementFaults(t *testing.T) {
 				}
 			}
 		}
+		entries, err := os.ReadDir(guardedLifecycleRoot)
+		if err != nil && !os.IsNotExist(err) { t.Fatal(err) }
+		for _, entry := range entries {
+			if strings.HasSuffix(entry.Name(), guardedLaunchRecordSuffix) || strings.HasPrefix(entry.Name(), ".launch-tmp-") {
+				result = append(result, filepath.Join(guardedLifecycleRoot, entry.Name()))
+			}
+		}
 		return result
 	}
 	before := snapshot()
@@ -164,7 +201,7 @@ func TestKernelGuardedEnforcementFaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"healthy", "privilege", "program-load", "pin", "partial-pin", "healthy"} {
+	for _, mode := range []string{"healthy", "privilege", "program-load", "pin", "partial-pin", "provenance-publication", "healthy"} {
 		t.Run(mode, func(t *testing.T) {
 			marker := filepath.Join(dir, mode)
 			t.Setenv("GAVEL_TEST_ENFORCEMENT_FAULT", mode)

@@ -233,6 +233,15 @@ func kernelSupervisorCrashProof(t *testing.T, sweep bool) {
 	}
 	t.Logf("pre-crash: protected descendant pid=%d pinned IPv4 link=%s and IPv6 link=%s", pid, pin, pin6)
 
+	parent, ok := resolveLinuxCgroupPath()
+	if !ok { t.Fatal("missing cgroup parent") }
+	id, err := guardedRecoveryIdentity(parent, cgroupName)
+	if err != nil { t.Fatal(err) }
+	launchRecord, err := readGuardedLaunchRecord(id)
+	if err != nil || launchRecord == nil { t.Fatalf("missing pre-crash launch provenance: %v", err) }
+	if launchRecord.Schema != guardedPolicySchema { t.Fatalf("unexpected launch schema: %s", launchRecord.Schema) }
+	t.Logf("KERNEL PROOF: live launch provenance binds cgroup inode %d and policy digest %s", id.Inode, launchRecord.Digest)
+
 	// Recovery must not stop or unpin a live supervisor's workload.
 	if err := recoverGuardedAgent(cgroupName); err == nil || !strings.Contains(err.Error(), "lifecycle lease") {
 		t.Fatalf("live supervisor recovery must be refused: %v", err)
@@ -268,6 +277,11 @@ func kernelSupervisorCrashProof(t *testing.T, sweep bool) {
 	if err := syscallKillZero(pid); err != nil {
 		t.Fatalf("protected grandchild did not survive supervisor SIGKILL: %v", err)
 	}
+	retainedRecord, err := readGuardedLaunchRecord(id)
+	if err != nil || retainedRecord == nil || *retainedRecord != *launchRecord {
+		t.Fatalf("launch provenance did not survive supervisor SIGKILL: %v", err)
+	}
+	t.Log("KERNEL PROOF: original launch provenance retained across supervisor SIGKILL")
 	if _, err := os.Stat(pin); err != nil {
 		t.Fatalf("SECURITY FAILURE: pinned BPF link disappeared after SIGKILL: %v", err)
 	}
@@ -340,6 +354,9 @@ func kernelSupervisorCrashProof(t *testing.T, sweep bool) {
 	}
 	if _, err := os.Stat(filepath.Join("/sys/fs/cgroup", cgroupName)); !os.IsNotExist(err) {
 		t.Fatalf("cgroup still present after recovery: %v", err)
+	}
+	if _, err := os.Lstat(guardedLaunchRecordPath(cgroupName)); !os.IsNotExist(err) {
+		t.Fatalf("owned launch provenance remains after recovery: %v", err)
 	}
 	t.Log("KERNEL PROOF: independent recovery killed descendants, verified emptiness and removed pinned link")
 }

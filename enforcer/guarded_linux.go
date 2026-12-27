@@ -150,6 +150,7 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	terminated := true
 	pinned := false
 	pinName := filepath.Base(cg)
+	var launchRecord *guardedLaunchRecord
 	defer func() {
 		if started && !terminated {
 			log.Printf("SECURITY CRITICAL: workload may survive supervisor termination in %s; kernel BPF link remains pinned for independent recovery", cg)
@@ -157,6 +158,24 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 		}
 		if !terminated {
 			return
+		}
+		// Journal independently verified empty state before unpinning a
+		// published launch, so interrupted normal teardown can use the
+		// existing trusted recovery path even after the last pin is gone.
+		if launchRecord != nil {
+			id, count, err := inspectGuardedRecoveryTarget(preflight.CgroupPath, pinName)
+			if err != nil || id != launchRecord.Identity || count != len(guardedNetworkPinSuffixes) {
+				resultErr = fmt.Errorf("SECURITY BLOCKER: launch cleanup identity or pins changed: %v", err)
+				return
+			}
+			if err := waitProtectedCgroupEmpty(cg, 0); err != nil {
+				resultErr = fmt.Errorf("SECURITY BLOCKER: launch cleanup not empty: %w", err)
+				return
+			}
+			if err := writeGuardedRecoveryReceipt(id); err != nil {
+				resultErr = fmt.Errorf("SECURITY BLOCKER: journal launch cleanup: %w", err)
+				return
+			}
 		}
 		if pinned {
 			if err := unpinGuardedEnforcer(pinName); err != nil {
@@ -166,8 +185,21 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 		}
 		if err := os.Remove(cg); err != nil {
 			resultErr = fmt.Errorf("SECURITY BLOCKER: remove protected cgroup %s: %w", cg, err)
+			return
+		}
+		if launchRecord != nil {
+			if err := clearGuardedLaunchRecord(launchRecord.Identity, launchRecord); err != nil {
+				resultErr = fmt.Errorf("SECURITY BLOCKER: clear launch provenance: %w", err)
+				return
+			}
+			if err := clearGuardedRecoveryReceipt(pinName); err != nil {
+				resultErr = fmt.Errorf("SECURITY BLOCKER: clear launch cleanup receipt: %w", err)
+			}
 		}
 	}()
+	if _, err := os.Lstat(guardedLaunchRecordPath(pinName)); !os.IsNotExist(err) {
+		return fmt.Errorf("SECURITY BLOCKER: stale or unreadable launch provenance for %s: %v", cg, err)
+	}
 
 	if err := validateGuardedCgroup(cg); err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: untrusted protected cgroup: %w", err)
@@ -269,6 +301,36 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 		}
 		log.Printf("guarded_resource_budget cgroup=%s cpu_millicores=%d memory_bytes=%d pids_max=%d swap_max=0 oom_group=1", cg, budget.CPUMillicores, budget.MemoryBytes, budget.PidsMax)
 		log.Printf("guarded_storage_budget cgroup=%s root=%s bytes=%d inodes=%d medium=tmpfs noswap=true",cg,budget.StorageRoot,budget.StorageBytes,budget.StorageInodes)
+	}
+	// Verify the kernel-observed identity against the exact open cgroup FD
+	// and all four pinned links before publishing resolved policy provenance.
+	id, count, err := inspectGuardedRecoveryTarget(preflight.CgroupPath, pinName)
+	if err != nil || count != len(guardedNetworkPinSuffixes) {
+		return fmt.Errorf("SECURITY BLOCKER: launch provenance kernel identity unavailable: %v", err)
+	}
+	cgInfo, err := cgfd.Stat()
+	if err != nil {
+		return fmt.Errorf("SECURITY BLOCKER: launch provenance cgroup descriptor: %w", err)
+	}
+	cgStat, ok := cgInfo.Sys().(*syscall.Stat_t)
+	if !ok || uint64(cgStat.Dev) != id.Device || cgStat.Ino != id.Inode {
+		return fmt.Errorf("SECURITY BLOCKER: launch provenance cgroup descriptor mismatch")
+	}
+	boot, err := currentGuardedBootIdentity(preflight.CgroupPath)
+	if err != nil {
+		return fmt.Errorf("SECURITY BLOCKER: launch provenance boot identity: %w", err)
+	}
+	record := guardedLaunchRecord{Version: 1, BootID: boot.BootID, Identity: id, Schema: guardedPolicySchemaForAggregate(aggregate), Digest: digest}
+	published, err := publishGuardedLaunchRecordAt(guardedLifecycleRoot, record)
+	if published {
+		launchRecord = &record
+	}
+	if err != nil {
+		return fmt.Errorf("SECURITY BLOCKER: publish launch provenance: %w", err)
+	}
+	verified, err := readGuardedLaunchRecord(id)
+	if err != nil || verified == nil || *verified != record {
+		return fmt.Errorf("SECURITY BLOCKER: launch provenance readback mismatch: %v", err)
 	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: protected process could not be spawned inside cgroup: %w", err)
