@@ -195,4 +195,63 @@ func TestKernelGuardedStrictHostProfile(t *testing.T) {
 		if data,err:=os.ReadFile(filepath.Join(root,"storage","work",mode));err!=nil||string(data)!="ran"{t.Fatalf("%s marker: %q %v",mode,data,err)}
 	}
 	t.Log("KERNEL PROOF: strict parent and child retained permitted effects; no denied receiver connections or ambient credentials")
+
+	// Keep the standalone strict control above. Repeat the same launch under
+	// a reserved aggregate, changing only its PID ceiling during pinning.
+	for _, mode := range []string{"parent", "child"} {
+		if err := os.Remove(filepath.Join(root, "storage", "work", mode)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	parent, ok := resolveLinuxCgroupPath()
+	if !ok {
+		t.Fatal("missing fixture cgroup parent")
+	}
+	p := &aggregateParentPolicy{CPUMillicores: 1000, MemoryBytes: 256 << 20, PidsMax: 128}
+	provisionReservedFixture(t, parent, p)
+	contract, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GAVEL_CGROUP_PATH", p.Path)
+	t.Setenv(aggregateParentEnv, string(contract))
+	limit := filepath.Join(p.Path, "pids.max")
+	changed := false
+	checkpoint := func(string) error {
+		if changed {
+			return nil
+		}
+		if err := os.WriteFile(limit, []byte("127"), 0); err != nil {
+			return err
+		}
+		changed = true
+		return nil
+	}
+	err = runGuardedAgentWithPinCheckpoint(argv("parent"), "", checkpoint)
+	if !changed || err == nil || !strings.Contains(err.Error(), "pre-spawn aggregate parent: aggregate kernel readback mismatch: pids.max") {
+		t.Fatalf("expected pre-spawn PID drift refusal, changed=%t err=%v", changed, err)
+	}
+	for _, mode := range []string{"parent", "child"} {
+		if _, err := os.Lstat(filepath.Join(root, "storage", "work", mode)); !os.IsNotExist(err) {
+			t.Fatalf("unexpected %s marker after refusal: %v", mode, err)
+		}
+	}
+	count(allow, 0)
+	count(deny, 0)
+	t.Log("KERNEL PROOF: strict admission refused aggregate pids.max drift during pinning before spawn, no markers or connections")
+
+	if err := os.WriteFile(limit, []byte("128"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := runGuardedAgent(argv("parent")); err != nil {
+		t.Fatal(err)
+	}
+	count(allow, 2)
+	count(deny, 0)
+	for _, mode := range []string{"parent", "child"} {
+		if data, err := os.ReadFile(filepath.Join(root, "storage", "work", mode)); err != nil || string(data) != "ran" {
+			t.Fatalf("restored aggregate %s marker: %q %v", mode, data, err)
+		}
+	}
+	t.Log("KERNEL PROOF: restored aggregate admitted strict parent and child with permitted effects only")
 }
