@@ -197,6 +197,9 @@ func openHostDeviceSource(cg string,r hostDeviceRule)(*hostDeviceSource,error){
  s:=&hostDeviceSource{scope:id,rule:r}
  s.events,err=ebpf.LoadPinnedMap(filepath.Join(pins,"events"),nil);if err!=nil{s.close();return nil,err}
  s.lostMap,err=ebpf.LoadPinnedMap(filepath.Join(pins,"lost"),nil);if err!=nil{s.close();return nil,err}
+ // Bind the telemetry pins to the actual attached program, not just
+ // the pin directory name or map type. Missing kernel metadata fails closed.
+ if err:=verifyHostDeviceMaps(info.Program,s.events,s.lostMap);err!=nil{s.close();return nil,err}
  s.reader,err=ringbuf.NewReader(s.events);if err!=nil{s.close();return nil,err}
  return s,nil
 }
@@ -239,5 +242,24 @@ func observeHostDeviceRule(ctx context.Context,cg string,r hostDeviceRule,output
   d,err:=decodeHostDeviceViolation(record.RawSample,r);if err!=nil{return err}
   if err:=enc.Encode(s.bind(d,hz));err!=nil{return err}
  }
+ return nil
+}
+
+func verifyHostDeviceMaps(program ebpf.ProgramID,events,lost *ebpf.Map)error{
+ p,err:=ebpf.NewProgramFromID(program);if err!=nil{return err}
+ defer p.Close()
+ pi,err:=p.Info();if err!=nil{return err}
+ if pi.Type!=ebpf.CGroupDevice{return fmt.Errorf("device program type mismatch")}
+ ids,ok:=pi.MapIDs();if !ok{return fmt.Errorf("device program map identities unavailable")}
+ ei,err:=events.Info();if err!=nil{return err}
+ li,err:=lost.Info();if err!=nil{return err}
+ eventID,eok:=ei.ID();lostID,lok:=li.ID()
+ if !eok||!lok||ei.Type!=ebpf.RingBuf||ei.MaxEntries!=1<<16||li.Type!=ebpf.PerCPUArray||li.KeySize!=4||li.ValueSize!=8||li.MaxEntries!=1{return fmt.Errorf("device telemetry map metadata mismatch")}
+ return matchHostDeviceMapIDs(ids,eventID,lostID)
+}
+
+func matchHostDeviceMapIDs(ids []ebpf.MapID,events,lost ebpf.MapID)error{
+ if events==0||lost==0||events==lost||len(ids)!=2{return fmt.Errorf("device program map identity mismatch")}
+ if !((ids[0]==events&&ids[1]==lost)||(ids[0]==lost&&ids[1]==events)){return fmt.Errorf("device program map identity mismatch")}
  return nil
 }

@@ -9,6 +9,8 @@ import (
  "os/exec"
  "path/filepath"
  "syscall"
+ "strings"
+ "github.com/cilium/ebpf"
  "testing"
  "time"
 
@@ -74,6 +76,27 @@ func TestKernelHostDevicePolicyDenial(t *testing.T){
  // persistent kernel source, then launch without guarded registration.
  source,err:=openHostDeviceSource(cg,r);if err!=nil{t.Fatal(err)}
  defer source.close()
+ // Substitute only the telemetry pin, never the enforcement link. The
+ // identical-shape foreign map must be refused; restore the owned pin
+ // before running the existing observed-effect controls.
+ func(){
+  foreign,err:=ebpf.NewMap(&ebpf.MapSpec{Type:ebpf.RingBuf,MaxEntries:1<<16});if err!=nil{t.Fatal(err)}
+  defer foreign.Close()
+  pin:=filepath.Join(pins,"events")
+  if err:=os.Remove(pin);err!=nil{t.Fatal(err)}
+  defer func(){
+   if err:=os.Remove(pin);err!=nil&&!os.IsNotExist(err){t.Errorf("foreign pin cleanup: %v",err)}
+   if err:=source.events.Pin(pin);err!=nil{t.Errorf("restore owned events pin: %v",err)}
+  }()
+  if err:=foreign.Pin(pin);err!=nil{t.Fatal(err)}
+  other,err:=openHostDeviceSource(cg,r)
+  if other!=nil{other.close()}
+  if err==nil||!strings.Contains(err.Error(),"device program map identity mismatch"){t.Fatalf("foreign telemetry map not specifically rejected: %v",err)}
+ }()
+ if t.Failed(){t.FailNow()}
+ restored,err:=openHostDeviceSource(cg,r);if err!=nil{t.Fatalf("matching restored map refused: %v",err)}
+ restored.close()
+ t.Log("KERNEL PROOF: attached device program rejected foreign identical-shape telemetry map; restored matching map accepted")
  fd,err:=os.Open(nested);if err!=nil{t.Fatal(err)}
  defer fd.Close()
  child:=exec.Command(exe,"-test.run=^TestHostDeviceProbe$","-test.v","--","device-fixture","deny")
@@ -116,4 +139,17 @@ func TestKernelHostDevicePolicyDenial(t *testing.T){
   if d.AccessType>>16&1!=0{break}
  }
  t.Log("KERNEL PROOF: persistent exact device rule denied unregistered descendant read/write opens and node creation; allowed controls succeeded; hook-specific telemetry correlated to live identity")
+}
+
+func TestHostDeviceMapIdentity(t *testing.T){
+ for _,tc:=range []struct{name string; ids []ebpf.MapID; events,lost ebpf.MapID; valid bool}{
+  {"matching",[]ebpf.MapID{10,20},10,20,true},
+  {"reverse order",[]ebpf.MapID{20,10},10,20,true},
+  {"foreign events",[]ebpf.MapID{10,20},30,20,false},
+  {"foreign lost",[]ebpf.MapID{10,20},10,30,false},
+  {"missing",nil,10,20,false},
+  {"extra",[]ebpf.MapID{10,20,30},10,20,false},
+  {"duplicate",[]ebpf.MapID{10,10},10,10,false},
+  {"zero",[]ebpf.MapID{0,20},0,20,false},
+ }{t.Run(tc.name,func(t *testing.T){if (matchHostDeviceMapIDs(tc.ids,tc.events,tc.lost)==nil)!=tc.valid{t.Fatal("unexpected map identity verdict")}})}
 }
