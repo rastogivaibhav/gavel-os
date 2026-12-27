@@ -100,10 +100,10 @@ func TestEnforcementFaultSupervisor(t *testing.T) {
 		checkpoint = func(path string) error {
 			if !strings.HasSuffix(path, "_udp6") { return nil }
 			name := strings.TrimSuffix(filepath.Base(path), "_udp6")
-			path := guardedLaunchRecordPath(name)
-			f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+			recordPath := guardedLaunchRecordPath(name)
+			f, err := os.OpenFile(recordPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 			if err != nil { return err }
-			provenanceCollision = path
+			provenanceCollision = recordPath
 			if _, err := f.WriteString("synthetic foreign evidence"); err != nil { f.Close(); return err }
 			return f.Close()
 		}
