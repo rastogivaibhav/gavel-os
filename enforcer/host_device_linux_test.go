@@ -7,6 +7,7 @@ import (
  "bytes"
  "github.com/cilium/ebpf/link"
  "errors"
+ "fmt"
  "os"
  "os/exec"
  "path/filepath"
@@ -54,6 +55,75 @@ func TestHostDeviceProbe(t *testing.T){
  if mode=="deny"{time.Sleep(2*time.Second)}
 }
 
+// A real guarded payload, not a mocked policy decision. The same executable,
+// arguments, UID and guarded configuration run before and after the parent
+// device hook is installed. Only harmless Linux pseudo-devices are accessed.
+func TestHostGuardedDevicePrecedenceProbe(t *testing.T){
+ args:=os.Args
+ if len(args)<3||args[len(args)-2]!="guarded-device-precedence-fixture"{t.Skip("synthetic guarded device fixture")}
+ if os.Getuid()!=421375||os.Geteuid()!=421375||os.Getgid()!=421375||os.Getegid()!=421375{t.Fatal("unexpected guarded fixture identity")}
+ status,err:=os.ReadFile("/proc/self/status");if err!=nil{t.Fatal(err)}
+ for _,field:=range []string{"NoNewPrivs:\t1","CapBnd:\t0000000000000000","CapEff:\t0000000000000000","Seccomp:\t2"}{
+  if !strings.Contains(string(status),field){t.Fatalf("missing guarded kernel state: %s",field)}
+ }
+ placement,err:=os.ReadFile("/proc/self/cgroup");if err!=nil{t.Fatal(err)}
+ // Positive control within both phases: write one byte to /dev/null.
+ fd,err:=unix.Open("/dev/null",unix.O_WRONLY|unix.O_CLOEXEC,0);if err!=nil{t.Fatalf("allowed device open: %v",err)}
+ n,err:=unix.Write(fd,[]byte{1});closeErr:=unix.Close(fd)
+ if err!=nil||closeErr!=nil||n!=1{t.Fatalf("allowed device effect: n=%d err=%v close=%v",n,err,closeErr)}
+ result:="denied"
+ fd,err=unix.Open("/dev/zero",unix.O_RDONLY|unix.O_CLOEXEC,0)
+ if err==nil{
+  var b [1]byte;b[0]=255
+  n,err:=unix.Read(fd,b[:]);closeErr:=unix.Close(fd)
+  if err!=nil||closeErr!=nil||n!=1||b[0]!=0{t.Fatalf("protected device positive effect: n=%d byte=%d err=%v close=%v",n,b[0],err,closeErr)}
+  result="allowed"
+ }else if !errors.Is(err,syscall.EPERM){t.Fatalf("expected exact parent-device denial errno EPERM, got %v",err)}
+ proof:=fmt.Sprintf("%s\nzero=%s\nnull=allowed\n",strings.TrimSpace(string(placement)),result)
+ if err:=os.WriteFile(args[len(args)-1],[]byte(proof),0600);err!=nil{t.Fatal(err)}
+}
+
+// Use the existing scoped device-policy fixture; never install a rule at the
+// root cgroup. The legacy guarded network/syscall/credential profile permits
+// the pseudo-device read in the positive phase. This proves actual OS
+// composition, not an explicit OPA device authorization or universal coverage.
+func prepareGuardedDevicePrecedenceFixture(t *testing.T,cg,exe string)func(string){
+ t.Helper()
+ rel,err:=filepath.Rel("/sys/fs/cgroup",cg)
+ if err!=nil||rel=="."||strings.HasPrefix(rel,".."){t.Fatalf("invalid fixture parent: %q %v",rel,err)}
+ dir,err:=os.MkdirTemp("/mnt","gavel-guarded-device-precedence-");if err!=nil{t.Fatal(err)}
+ t.Cleanup(func(){if err:=os.RemoveAll(dir);err!=nil{t.Errorf("guarded device fixture cleanup: %v",err)}})
+ if err:=os.Chown(dir,421375,421375);err!=nil{t.Fatal(err)}
+ proof:=filepath.Join(dir,"proof")
+ // Both phases use identical local guarded policy and identical argv.
+ for key,value:=range map[string]string{
+  "GAVEL_CGROUP_PATH":cg,"GAVEL_MACHINE_KEY":"","GAVEL_POLICY_AUTHORITY":"",
+  "GAVEL_MONITORED_PIDS":"","GAVEL_BLOCKED_IPS":"127.0.0.2","GAVEL_BLOCKED_IPV6":"",
+  "GAVEL_PROXY_IPV4":"","GAVEL_PROXY_PORT":"","GAVEL_AGENT_UID":"421375","GAVEL_AGENT_GID":"421375",
+ }{t.Setenv(key,value)}
+ // Explicitly select the existing non-strict guarded profile for this
+ // bounded device test, without changing production defaults or controls.
+ for _,key:=range []string{guardedHostProfileEnv,guardedFilesystemEnv,guardedFilesystemProfileEnv,guardedNetProfileEnv,guardedTCPAllowEnv,aggregateParentEnv,guardedCPUBudgetEnv,guardedMemoryBudgetEnv,guardedPidsBudgetEnv,guardedStorageRootEnv,guardedStorageBytesEnv,guardedStorageInodesEnv,guardedExpectedDigestEnv}{
+  t.Setenv(key,"");if err:=os.Unsetenv(key);err!=nil{t.Fatal(err)}
+ }
+ argv:=[]string{exe,"-test.run=^TestHostGuardedDevicePrecedenceProbe$","-test.v","--","guarded-device-precedence-fixture",proof}
+ return func(want string){
+  t.Helper()
+  if _,err:=os.Lstat(proof);!os.IsNotExist(err){t.Fatalf("unexpected stale proof: %v",err)}
+  if err:=runGuardedAgent(argv);err!=nil{t.Fatalf("actual guarded launcher (%s): %v",want,err)}
+  raw,err:=os.ReadFile(proof);if err!=nil{t.Fatal(err)}
+  lines:=strings.Split(strings.TrimSpace(string(raw)),"\n")
+  prefix:="0::/"+rel+"/"
+  if len(lines)!=3||!strings.HasPrefix(lines[0],prefix)||!guardedCgroupName.MatchString(strings.TrimPrefix(lines[0],prefix))||lines[1]!="zero="+want||lines[2]!="null=allowed"{
+   t.Fatalf("incorrect guarded placement or observed device effects: %q",raw)
+  }
+  child:=filepath.Join(cg,strings.TrimPrefix(lines[0],prefix))
+  if _,err:=os.Lstat(child);!os.IsNotExist(err){t.Fatalf("guarded child cleanup incomplete: %v",err)}
+  if err:=os.Remove(proof);err!=nil{t.Fatal(err)}
+  t.Logf("KERNEL PROOF: guarded launcher placement=%s zero=%s null=allowed (actual read/write effects, same guarded configuration)",lines[0],want)
+ }
+}
+
 func TestKernelHostDevicePolicyDenial(t *testing.T){
  if os.Getenv("GAVEL_RUN_KERNEL_TESTS")!="1"{t.Skip("authorized disposable VM only")}
  if os.Geteuid()!=0{t.Fatal("requires root")}
@@ -70,6 +140,8 @@ func TestKernelHostDevicePolicyDenial(t *testing.T){
  control:=exec.Command(exe,"-test.run=^TestHostDeviceProbe$","-test.v","--","device-fixture","allow")
  control.SysProcAttr=&syscall.SysProcAttr{Credential:&syscall.Credential{Uid:421375,Gid:421375,Groups:[]uint32{}}}
  if out,err:=control.CombinedOutput();err!=nil{t.Fatalf("positive control: %v %s",err,out)}
+ guardedDeviceProof:=prepareGuardedDevicePrecedenceFixture(t,cg,exe)
+ guardedDeviceProof("allowed")
  if err:=installHostDeviceRule(cg,r);err!=nil{t.Fatal(err)}
  pins,scope,err:=hostDevicePins(cg,r);if err!=nil{t.Fatal(err)}
  var ownedEventsID ebpf.MapID
@@ -198,6 +270,13 @@ func TestKernelHostDevicePolicyDenial(t *testing.T){
   if d.AccessType>>16&1!=0{break}
  }
  t.Log("KERNEL PROOF: persistent exact device rule denied unregistered descendant read/write opens and node creation; allowed controls succeeded; hook-specific telemetry correlated to live identity")
+ // Verify the existing parent rule again immediately before the guarded
+ // launch. The first phase proved that the same workload policy allowed
+ // the read; this phase changes only the independent parent device hook.
+ verified,err:=openHostDeviceSource(cg,r);if err!=nil{t.Fatal(err)}
+ verified.close()
+ guardedDeviceProof("denied")
+ t.Log("KERNEL PROOF: verified independent parent device deny overrides the otherwise permitted guarded workload read; allowed device write still succeeds")
 }
 
 func TestHostDeviceMapIdentity(t *testing.T){
