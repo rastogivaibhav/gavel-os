@@ -90,3 +90,47 @@ func TestKernelGuardedPolicyProvenance(t *testing.T){
 	}
 	t.Logf("KERNEL PROOF: wrong digest refused before payload; matching digest launched under pinned policy: %s",digest)
 }
+
+func TestGuardedAggregatePolicyDigest(t *testing.T){
+	t.Setenv(guardedHostProfileEnv,"strict")
+	t.Setenv(guardedCPUBudgetEnv,"500")
+	t.Setenv(guardedMemoryBudgetEnv,"134217728")
+	t.Setenv(guardedPidsBudgetEnv,"64")
+	setStorageFixtureEnv(t,"/mnt/gavel-unit-storage")
+	f,err:=guardedSeccompFile(true);if err!=nil{t.Fatal(err)};defer f.Close()
+	cfg:=LinuxEnforcerConfig{ProtectAll:true,TCPOnly:true}
+	digest:=func()string{
+		t.Helper()
+		d,err:=guardedPolicyDigest(cfg,42,42,"local_env",nil,f);if err!=nil{t.Fatal(err)}
+		return d
+	}
+	t.Setenv(aggregateParentEnv,"")
+	if err:=os.Unsetenv(aggregateParentEnv);err!=nil{t.Fatal(err)}
+	legacy:=digest()
+	const base=`{"path":"/sys/fs/cgroup/envelope/aggregate","cpu_millicores":1000,"memory_bytes":268435456,"pids_max":128,"essential_path":"/sys/fs/cgroup/envelope/essential","reserve_cpu_millicores":500,"reserve_memory_bytes":67108864,"reserve_pids":32,"storage_pool":"/mnt/gavel-pool","storage_pool_bytes":33554432,"storage_pool_inodes":1024,"io_limits":["8:0 rbps=100 wbps=200 riops=300 wiops=400","8:1 rbps=500 wbps=600 riops=700 wiops=800"]}`
+	t.Setenv(aggregateParentEnv,base)
+	bound:=digest()
+	if bound==legacy{t.Fatal("aggregate contract not bound")}
+	t.Setenv(guardedExpectedDigestEnv,bound)
+	if err:=verifyGuardedPolicyDigest(bound);err!=nil{t.Fatal(err)}
+	for _,tc:=range []struct{name,old,new string}{
+		{"parent path","/envelope/aggregate","/envelope/other"},
+		{"CPU","cpu_millicores\":1000","cpu_millicores\":1100"},
+		{"memory","memory_bytes\":268435456","memory_bytes\":272629760"},
+		{"PID","pids_max\":128","pids_max\":129"},
+		{"reserve","reserve_pids\":32","reserve_pids\":33"},
+		{"storage","storage_pool_inodes\":1024","storage_pool_inodes\":1025"},
+		{"IO","rbps=100","rbps=101"},
+	}{
+		t.Run(tc.name,func(t *testing.T){
+			t.Setenv(aggregateParentEnv,strings.Replace(base,tc.old,tc.new,1))
+			if err:=verifyGuardedPolicyDigest(digest());err==nil{t.Fatal("changed contract accepted")}
+		})
+	}
+	t.Setenv(aggregateParentEnv,strings.Replace(base,"8:0 rbps=100 wbps=200 riops=300 wiops=400\",\"8:1 rbps=500 wbps=600 riops=700 wiops=800","8:1 wiops=800 riops=700 wbps=600 rbps=500\",\"8:0 wiops=400 riops=300 wbps=200 rbps=100",1))
+	if got:=digest();got!=bound{t.Fatal("equivalent I/O ordering changed digest")}
+	if err:=os.Unsetenv(aggregateParentEnv);err!=nil{t.Fatal(err)}
+	if got:=digest();got!=legacy||verifyGuardedPolicyDigest(got)==nil{t.Fatal("missing aggregate accepted or legacy digest changed")}
+	t.Setenv(aggregateParentEnv,strings.Replace(base,"\"pids_max\":128","\"pids_max\":128,\"pids_max\":129",1))
+	if _,err:=guardedPolicyDigest(cfg,42,42,"local_env",nil,f);err==nil{t.Fatal("ambiguous aggregate accepted")}
+}

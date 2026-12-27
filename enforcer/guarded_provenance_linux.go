@@ -17,6 +17,7 @@ import (
 
 const guardedPolicySchema = "gavel-guarded-policy-v1"
 const guardedExpectedDigestEnv = "GAVEL_AGENT_EXPECTED_POLICY_DIGEST"
+const guardedAggregatePolicySchema = "gavel-guarded-policy-v5-strict-aggregate"
 
 // This is a versioned digest of the effective launch configuration, not
 // attestation of the kernel, executable, mounted filesystem or trusted host.
@@ -38,6 +39,7 @@ type guardedPolicySnapshot struct {
 	Environment []string `json:",omitempty"`
 	WorkingDirectory string `json:",omitempty"`
 	ResourceBudget *guardedResourceBudget `json:",omitempty"`
+	AggregateParent *aggregateParentPolicy `json:",omitempty"`
 }
 
 func guardedPolicyDigest(config LinuxEnforcerConfig, uid,gid uint32, source string, fsArgs []string, filter *os.File)(string,error){
@@ -47,6 +49,39 @@ func guardedPolicyDigest(config LinuxEnforcerConfig, uid,gid uint32, source stri
 }
 
 func guardedPolicyDigestWithBudget(config LinuxEnforcerConfig, uid,gid uint32, source string, fsArgs []string, filter *os.File, budget *guardedResourceBudget)(string,error){
+	aggregate,err:=aggregateParentFromEnv(guardedLaunchSchema()==guardedStrictPolicySchema)
+	if err!=nil{return "",err}
+	return guardedPolicyDigestWithContracts(config,uid,gid,source,fsArgs,filter,budget,aggregate)
+}
+
+// Retain the exact v1/v4 JSON representation when no aggregate is configured.
+// The v5 digest describes the parsed contract, not an attestation of the host.
+// Normalize I/O device and field ordering using the same parser as readback.
+func canonicalGuardedAggregate(p *aggregateParentPolicy)(*aggregateParentPolicy,error){
+	if p==nil{return nil,nil}
+	canonical:=*p
+	if err:=p.validateReserve();err!=nil{return nil,err}
+	if err:=p.validateStorageIO();err!=nil{return nil,err}
+	if len(p.IOLimits)>0{
+		tuples,err:=parseAggregateIO(strings.Join(p.IOLimits,"\n"));if err!=nil{return nil,err}
+		devices:=make([]string,0,len(tuples))
+		for dev:=range tuples{devices=append(devices,dev)}
+		slices.Sort(devices)
+		canonical.IOLimits=make([]string,0,len(devices))
+		for _,dev:=range devices{
+			v:=tuples[dev]
+			canonical.IOLimits=append(canonical.IOLimits,fmt.Sprintf("%s rbps=%d wbps=%d riops=%d wiops=%d",dev,v[0],v[1],v[2],v[3]))
+		}
+	}
+	return &canonical,nil
+}
+
+func guardedPolicySchemaForAggregate(p *aggregateParentPolicy)string{
+	if p!=nil{return guardedAggregatePolicySchema}
+	return guardedLaunchSchema()
+}
+
+func guardedPolicyDigestWithContracts(config LinuxEnforcerConfig, uid,gid uint32, source string, fsArgs []string, filter *os.File, budget *guardedResourceBudget, aggregate *aggregateParentPolicy)(string,error){
 	if filter==nil || !config.ProtectAll || len(config.MonitoredPIDs)!=0 {
 		return "",fmt.Errorf("expected resolved guarded configuration and sealed filter")
 	}
@@ -78,8 +113,14 @@ func guardedPolicyDigestWithBudget(config LinuxEnforcerConfig, uid,gid uint32, s
 		snapshot.WorkingDirectory = "/"
 		if budget == nil { return "",fmt.Errorf("strict digest requires resource budget") }
 		snapshot.ResourceBudget = budget
-	} else if budget != nil {
-		return "",fmt.Errorf("resource budget requires strict profile")
+		if aggregate!=nil{
+			if err:=aggregate.validateChild(aggregate.Path,budget);err!=nil{return "",err}
+			canonical,err:=canonicalGuardedAggregate(aggregate);if err!=nil{return "",err}
+			snapshot.Schema=guardedAggregatePolicySchema
+			snapshot.AggregateParent=canonical
+		}
+	} else if budget != nil || aggregate != nil {
+		return "",fmt.Errorf("resource budget and aggregate contract require strict profile")
 	}
 	raw,err:=json.Marshal(snapshot);if err!=nil{return "",err}
 	sum:=sha256.Sum256(raw)

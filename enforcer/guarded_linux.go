@@ -112,7 +112,7 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 		return fmt.Errorf("SECURITY BLOCKER: cannot prepare syscall policy: %w", err)
 	}
 	defer filter.Close()
-	digest, err := guardedPolicyDigestWithBudget(config, uid, gid, preflight.PolicySource, fsArgs, filter, budget)
+	digest, err := guardedPolicyDigestWithContracts(config, uid, gid, preflight.PolicySource, fsArgs, filter, budget, aggregate)
 	if err != nil { return fmt.Errorf("SECURITY BLOCKER: policy digest: %w", err) }
 	if approval != "" {
 		if err := verifyGuardedApprovedDigest(approval, digest); err != nil {
@@ -193,7 +193,7 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	}
 	pinned = true
 	log.Printf("persistent protected kernel link pinned at %s", pin)
-	log.Printf("guarded_policy_snapshot schema=%s digest=%s cgroup=%s uid=%d gid=%d source=%s", guardedLaunchSchema(), digest, cg, uid, gid, preflight.PolicySource)
+	log.Printf("guarded_policy_snapshot schema=%s digest=%s cgroup=%s uid=%d gid=%d source=%s", guardedPolicySchemaForAggregate(aggregate), digest, cg, uid, gid, preflight.PolicySource)
 
 	cgfd, err := os.Open(cg)
 	if err != nil {

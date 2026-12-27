@@ -215,6 +215,37 @@ func TestKernelGuardedStrictHostProfile(t *testing.T) {
 	}
 	t.Setenv("GAVEL_CGROUP_PATH", p.Path)
 	t.Setenv(aggregateParentEnv, string(contract))
+	// Compute the approval from the same resolved local policy as the
+	// launcher. A modified or absent aggregate must fail before payload,
+	// even though the configured child budget remains unchanged.
+	preflight:=runLinuxPreflight()
+	cfg,status,err:=resolveLinuxRuntimePolicy(preflight)
+	if err!=nil{t.Fatalf("resolve digest fixture: %s %v",status,err)}
+	cfg.MonitoredPIDs=nil
+	cfg.ProtectAll=true
+	if err:=configureGuardedTCPProfile(&cfg);err!=nil{t.Fatal(err)}
+	fsArgs,err:=guardedFilesystemArguments();if err!=nil{t.Fatal(err)}
+	filter,err:=guardedSeccompFile(cfg.TCPOnly);if err!=nil{t.Fatal(err)}
+	digest,err:=guardedPolicyDigest(cfg,421361,421361,preflight.PolicySource,fsArgs,filter)
+	filter.Close()
+	if err!=nil{t.Fatal(err)}
+	t.Setenv(guardedExpectedDigestEnv,digest)
+	for _,tc:=range []struct{name string;raw string;missing bool;reason string}{
+		{"changed",strings.Replace(string(contract),"\"pids_max\":128","\"pids_max\":129",1),false,"digest mismatch"},
+		{"missing","",true,"digest mismatch"},
+		{"duplicate",strings.Replace(string(contract),"\"pids_max\":128","\"pids_max\":128,\"pids_max\":129",1),false,"duplicate"},
+	}{
+		t.Run("aggregate_digest_"+tc.name,func(t *testing.T){
+			t.Setenv(aggregateParentEnv,tc.raw)
+			if tc.missing{if err:=os.Unsetenv(aggregateParentEnv);err!=nil{t.Fatal(err)}}
+			if err:=runGuardedAgent(argv("parent"));err==nil||!strings.Contains(err.Error(),tc.reason){t.Fatalf("expected aggregate digest refusal: %v",err)}
+			for _,mode:=range []string{"parent","child"}{
+				if _,err:=os.Lstat(filepath.Join(root,"storage","work",mode));!os.IsNotExist(err){t.Fatalf("unexpected %s marker: %v",mode,err)}
+			}
+			count(allow,0);count(deny,0)
+		})
+	}
+	t.Log("KERNEL PROOF: aggregate-bound approval rejected changed, absent and ambiguous contracts before spawn, no markers or connections")
 	limit := filepath.Join(p.Path, "pids.max")
 	changed := false
 	checkpoint := func(string) error {
@@ -253,5 +284,5 @@ func TestKernelGuardedStrictHostProfile(t *testing.T) {
 			t.Fatalf("restored aggregate %s marker: %q %v", mode, data, err)
 		}
 	}
-	t.Log("KERNEL PROOF: restored aggregate admitted strict parent and child with permitted effects only")
+	t.Log("KERNEL PROOF: restored aggregate admitted strict parent and child with permitted effects only; matching aggregate-bound approval")
 }
