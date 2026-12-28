@@ -15,6 +15,8 @@ from api.runtime_contract import HOST_ID_HEADER, MACHINE_KEY_ENV, MACHINE_KEY_HE
 
 REGISTRY_ENV = "GAVEL_RUNTIME_MACHINE_PRINCIPALS"
 STRICT_MACHINE_AUTH_MODE = "runtime_policy_machine"
+STRICT_VALIDATION_AUTH_MODE = "runtime_validation_machine"
+VALIDATION_CONTRACT_ENV = "GAVEL_RUNTIME_VALIDATION_CONTRACT"
 _MAX_REGISTRY_BYTES = 64 * 1024
 _MAX_PRINCIPALS = 256
 _HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
@@ -24,6 +26,11 @@ _HEX = re.compile(r"[0-9a-f]{64}")
 def strict_runtime_machine_enabled() -> bool:
     # Empty is deliberately NOT an opt-out; only absence selects legacy.
     return REGISTRY_ENV in os.environ
+
+
+def strict_runtime_validation_enabled() -> bool:
+    # Partial configuration must not restore legacy authentication.
+    return strict_runtime_machine_enabled() or VALIDATION_CONTRACT_ENV in os.environ
 
 
 def _unique_object(pairs):

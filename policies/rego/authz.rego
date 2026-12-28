@@ -25,7 +25,14 @@ allow if {
 allow if {
     input.identity.role == "runtime_machine"
     input.identity.is_authenticated == true
+    not strict_runtime_contract
     not blocked_action
+}
+
+# Strict runtime callers must use the clearance-checked, blocked-role-aware
+# general rule. The server independently checks tenant and clearance first.
+strict_runtime_contract if {
+    input.identity.runtime_contract == "strict-v1"
 }
 
 # ── Allow: admin role bypasses clearance check (not action blocklist) ──────

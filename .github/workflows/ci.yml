@@ -122,6 +122,14 @@ jobs:
           docker image inspect gavel-control-plane:ci \
             --format '{{json .Config.Cmd}}' | grep 'api.main:app'
 
+      - name: Verify strict runtime authorization Rego with deployment OPA version
+        run: |
+          docker run --rm --network none \
+            -v "$PWD/policies/rego:/policies:ro" \
+            -v "$PWD/tests/rego:/tests:ro" \
+            openpolicyagent/opa:0.70.0 test \
+            /policies/authz.rego /tests/strict_runtime_validation_test.rego -v
+
   # ── Secret scanning ──────────────────────────────────────────────────────────
   secret-scan:
     name: Secret Scan

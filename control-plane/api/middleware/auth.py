@@ -13,8 +13,10 @@ from fastapi.responses import JSONResponse
 
 from api.machine_principals import (
     STRICT_MACHINE_AUTH_MODE,
+    STRICT_VALIDATION_AUTH_MODE,
     authenticate_runtime_machine,
     strict_runtime_machine_enabled,
+    strict_runtime_validation_enabled,
 )
 from api.runtime_contract import MACHINE_KEY_ENV, MACHINE_KEY_HEADER
 
@@ -72,11 +74,13 @@ class AuthMiddleware:
         insecure_dev_auth = _insecure_dev_auth_raw == "true" and _env == "development"
         # Route-scoped credentials never flow through the legacy shared-key,
         # API-key, bearer or development-bypass branches.
-        if (
-            scope["type"] == "http"
-            and path == "/external/runtime/policy"
-            and strict_runtime_machine_enabled()
-        ):
+        scoped_mode = None
+        if scope["type"] == "http":
+            if path == "/external/runtime/policy" and strict_runtime_machine_enabled():
+                scoped_mode = STRICT_MACHINE_AUTH_MODE
+            elif path == "/external/runtime/validate" and strict_runtime_validation_enabled():
+                scoped_mode = STRICT_VALIDATION_AUTH_MODE
+        if scoped_mode is not None:
             host_id = None if insecure_dev_auth else authenticate_runtime_machine(scope)
             if host_id is None:
                 response = JSONResponse(
@@ -85,7 +89,7 @@ class AuthMiddleware:
                 await response(scope, receive, send)
                 return
             state = scope.setdefault("state", {})
-            state["gavel_auth_mode"] = STRICT_MACHINE_AUTH_MODE
+            state["gavel_auth_mode"] = scoped_mode
             state["gavel_machine_host_id"] = host_id
             await self.app(scope, receive, send)
             return
