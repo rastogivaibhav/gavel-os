@@ -130,6 +130,23 @@ jobs:
             openpolicyagent/opa:0.70.0 test \
             /policies/authz.rego /tests/strict_runtime_validation_test.rego -v
 
+      - name: Prove prior OPA bundle lacks strict decision
+        run: |
+          set -euo pipefail
+          # Exact pre-SC07B authz.rego fixture with runtime_machine blocked.
+          # Legacy still allows; versioned decision must be undefined.
+          old_eval() {
+            docker run --rm --network none \
+              -v "$PWD/tests/rego/legacy:/legacy:ro" \
+              openpolicyagent/opa:0.70.0 eval \
+              --format=json --data /legacy/authz.rego --data /legacy/data.json \
+              --input /legacy/input.json "$1"
+          }
+          old_eval 'data.sentinel.api.authz.allow' \
+            | jq -e '.result[0].expressions[0].value == true'
+          old_eval 'data.sentinel.api.authz.strict_runtime_allow_v1' \
+            | jq -e '(.result // []) | length == 0'
+
   # ── Secret scanning ──────────────────────────────────────────────────────────
   secret-scan:
     name: Secret Scan

@@ -116,6 +116,25 @@ class OPAValidationEngine:
             return True, "Authorized by OPA"
         return False, "Access Denied by PBAC Rego Rules"
 
+    def check_strict_runtime_allowance(
+        self,
+        identity_context: dict[str, Any],
+        target_endpoint: dict[str, Any],
+    ) -> tuple[bool, str]:
+        """Require the versioned strict rule; never query legacy /allow."""
+        if not self.is_available():
+            return False, "Policy Engine Unavailable (fail-closed)"
+        try:
+            response = self._request_json(
+                "/v1/data/sentinel/api/authz/strict_runtime_allow_v1",
+                payload={"input": {"identity": identity_context, "resource": target_endpoint}},
+            )
+        except Exception:
+            return False, "Strict Runtime Policy Unavailable (fail-closed)"
+        if response.get("result") is True:
+            return True, "Authorized by Strict Runtime Policy v1"
+        return False, "Denied by Strict Runtime Policy v1"
+
     def evaluate_runtime_policy(
         self,
         action: str,

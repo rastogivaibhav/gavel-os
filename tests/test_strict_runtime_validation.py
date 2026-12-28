@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from uuid import uuid4
 
 import pytest
@@ -96,13 +96,14 @@ async def test_strict_runtime_actual_opa_contract(setup, index, allowed):
         if req.full_url.endswith("/health"):
             assert req.get_method() == "GET"
             return response(b"{}")
-        assert req.full_url.endswith("/v1/data/sentinel/api/authz/allow")
+        assert req.full_url.endswith("/v1/data/sentinel/api/authz/strict_runtime_allow_v1")
         assert req.get_method() == "POST"
         captured.append(json.loads(req.data))
         return response(json.dumps({"result": allowed}).encode())
 
     opa = OPAValidationEngine()
-    opa.package_path = "sentinel/api/authz"
+    # The strict endpoint is fixed even if the legacy package is configured differently.
+    opa.package_path = "legacy/custom"
     with (
         patch("api.routes.query.opa_engine", opa),
         patch("sentinel.opa_engine.urlopen", side_effect=http),
@@ -251,6 +252,7 @@ async def test_strict_runtime_opa_failure_denies(setup, fault):
             raise URLError("synthetic outage")
         if req.full_url.endswith("/health"):
             return response(b"{}")
+        assert req.full_url.endswith("/v1/data/sentinel/api/authz/strict_runtime_allow_v1")
         if fault == "exception":
             raise RuntimeError("synthetic fault")
         return response(bodies[fault])
@@ -294,3 +296,42 @@ async def test_strict_validation_does_not_extend_other_routes(setup, monkeypatch
                 headers=headers("synthetic-global-key", hosts[0]),
             )
         assert legacy.status_code == 200 and legacy.json()["is_allowed"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["undefined", "not-found"])
+async def test_stale_opa_bundle_never_falls_back(setup, missing):
+    app, hosts, keys, _ = setup
+    posts = []
+
+    def http(req, timeout):
+        if req.full_url.endswith("/health"):
+            return response(b"{}")
+        posts.append(req.full_url)
+        # Emulate the prior policy which still authorizes runtime_machine
+        # using the legacy branch even when the strict marker is present.
+        if req.full_url.endswith("/allow"):
+            return response(b'{"result":true}')
+        assert req.full_url.endswith("/v1/data/sentinel/api/authz/strict_runtime_allow_v1")
+        if missing == "not-found":
+            raise HTTPError(req.full_url, 404, "not found", {}, None)
+        return response(b"{}")
+
+    opa = OPAValidationEngine()
+    opa.package_path = "sentinel/api/authz"
+    with (
+        patch("api.routes.query.opa_engine", opa),
+        patch("sentinel.opa_engine.urlopen", side_effect=http),
+        patch.object(external, "_broadcast_runtime_event", new_callable=AsyncMock) as event,
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            result = await client.post(
+                "/external/runtime/validate", json=payload(hosts[0]),
+                headers=headers(keys[0], hosts[0]),
+            )
+        assert result.status_code == 200
+        assert result.json()["is_allowed"] is False
+        assert result.json()["host_id"] == hosts[0]
+        assert len(posts) == 1 and posts[0].endswith("/strict_runtime_allow_v1")
+        assert app.state.audit_ledger.append.await_args.args[0].outcome == "FAILURE"
+        assert event.await_args.args[0].verdict.value == "DENY"

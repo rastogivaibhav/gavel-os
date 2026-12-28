@@ -1,0 +1,19 @@
+{
+  "identity": {
+    "is_authenticated": true,
+    "role": "runtime_machine",
+    "clearance_level": 3,
+    "runtime_contract": "strict-v1",
+    "customer_id": "host-a",
+    "tenant_id": "tenant-a",
+    "department": "runtime"
+  },
+  "resource": {
+    "required_clearance": 2,
+    "action": "read.a",
+    "method": "GET",
+    "path": "/external/runtime/validate",
+    "tenant_id": "tenant-a",
+    "target_tenant_id": "tenant-a"
+  }
+}

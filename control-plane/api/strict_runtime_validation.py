@@ -183,7 +183,7 @@ def evaluate_strict_runtime_decision(
     try:
         status = control_plane_status_from_app(app)
         if status == "online":
-            result, _ = query_route.opa_engine.check_routing_allowance(
+            result, _ = query_route.opa_engine.check_strict_runtime_allowance(
                 identity_context=contract.identity(), target_endpoint=contract.resource()
             )
             allowed = result is True
