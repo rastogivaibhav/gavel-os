@@ -14,6 +14,7 @@ from api.control_plane import (
     evaluate_runtime_decision,
     require_machine_auth,
 )
+from api.machine_principals import runtime_policy_host
 from api.middleware.rate_limit import (
     LIMIT_HEARTBEAT,
     LIMIT_POLICY,
@@ -350,10 +351,10 @@ async def validate_runtime_action(request: Request, payload: MachineValidateRequ
 @router.post("/runtime/policy", response_model=MachinePolicyResponse)
 @_rate_limit(LIMIT_POLICY)
 async def get_runtime_policy(request: Request, payload: MachinePolicyRequest):
-    require_machine_auth(request)
+    host_id = runtime_policy_host(request, payload.host_id)
     policy = build_runtime_policy(
         app=request.app,
-        host_id=payload.host_id,
+        host_id=host_id,
         runtime_os=payload.runtime_os,
         runtime_arch=payload.runtime_arch,
         runtime_mode=payload.runtime_mode,
@@ -362,7 +363,7 @@ async def get_runtime_policy(request: Request, payload: MachinePolicyRequest):
     await _broadcast_runtime_event(
         RuntimeEventEnvelope(
             event_type=RuntimeEventType.COMPONENT_HEALTH,
-            host_id=payload.host_id,
+            host_id=host_id,
             runtime_os=payload.runtime_os,
             runtime_arch=payload.runtime_arch,
             agent_id=payload.agent_id,

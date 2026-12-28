@@ -11,6 +11,11 @@ import sys
 
 from fastapi.responses import JSONResponse
 
+from api.machine_principals import (
+    STRICT_MACHINE_AUTH_MODE,
+    authenticate_runtime_machine,
+    strict_runtime_machine_enabled,
+)
 from api.runtime_contract import MACHINE_KEY_ENV, MACHINE_KEY_HEADER
 
 logger = logging.getLogger("sentinel.auth")
@@ -65,6 +70,26 @@ class AuthMiddleware:
         # _env and _insecure_dev_auth_raw are module-level; startup guard already
         # rejected the combination ENV!=development + ALLOW_INSECURE_DEV_AUTH=true.
         insecure_dev_auth = _insecure_dev_auth_raw == "true" and _env == "development"
+        # Route-scoped credentials never flow through the legacy shared-key,
+        # API-key, bearer or development-bypass branches.
+        if (
+            scope["type"] == "http"
+            and path == "/external/runtime/policy"
+            and strict_runtime_machine_enabled()
+        ):
+            host_id = None if insecure_dev_auth else authenticate_runtime_machine(scope)
+            if host_id is None:
+                response = JSONResponse(
+                    status_code=401, content={"detail": "Runtime machine authentication required"}
+                )
+                await response(scope, receive, send)
+                return
+            state = scope.setdefault("state", {})
+            state["gavel_auth_mode"] = STRICT_MACHINE_AUTH_MODE
+            state["gavel_machine_host_id"] = host_id
+            await self.app(scope, receive, send)
+            return
+
         is_public_path = path in _PUBLIC_PATHS or any(
             path.startswith(prefix) for prefix in _PUBLIC_PREFIXES
         )
