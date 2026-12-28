@@ -10,7 +10,6 @@ import (
  "fmt"
  "os"
  "slices"
- "strings"
 )
 
 const guardedComposedPolicySchema = "gavel-guarded-policy-v7-composed"
@@ -39,12 +38,7 @@ func buildGuardedComposedPolicy(local LinuxEnforcerConfig, uid,gid uint32, fsArg
  if baseline==nil||budget==nil||len(fsArgs)==0||uid==0||gid==0||uid==^uint32(0)||gid==^uint32(0){
   return fail(fmt.Errorf("composed policy requires resolved strict local contract and host baseline"))
  }
- if strings.TrimSpace(expectedHost)==""||expectedHost!=strings.TrimSpace(expectedHost)||
-  response.HostID!=expectedHost||response.AuthStatus!="authenticated"||
-  response.ControlPlaneStatus!="online"||response.ReasonCode!="POLICY_SYNC_READY"||
-  strings.TrimSpace(response.PolicyVersion)==""{
-  return fail(fmt.Errorf("remote policy metadata not authorized for expected host"))
- }
+ if err:=validateComposedPolicyMetadata(expectedHost,response);err!=nil{return fail(err)}
  // The existing network parser does not represent these two fields.
  // Refuse rather than silently discard unsupported remote requirements.
  if len(response.BlockedTargets)!=0||len(response.MonitoredProcesses)!=0||response.ProxyIPv4!=""||response.ProxyPort!=0{
