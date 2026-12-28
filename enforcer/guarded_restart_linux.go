@@ -28,6 +28,9 @@ func restartGuardedAgent(previous, approval string, argv []string) error {
 	// No destructive action is authorized by restart. A previous workload
 	// must already have completed trusted cleanup; refuse ambiguous states.
 	paths := []string{filepath.Join(parent, previous), recoveryReceiptPath(previous)}
+	// Composed v7 restart also refuses residual launch provenance, even if
+	// the predecessor's cgroup and pins have already disappeared.
+	if os.Getenv(guardedHostProfileEnv)==guardedStrictHostProfile{paths=append(paths,guardedLaunchRecordPath(previous))}
 	for _, suffix := range guardedNetworkPinSuffixes { paths = append(paths,base+suffix) }
 	for _, path := range paths {
 		if _, err := os.Lstat(path); err == nil {

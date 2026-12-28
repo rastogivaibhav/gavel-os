@@ -280,7 +280,8 @@ func startLinuxRuntime(preflight LinuxPreflightResult, cleanup func()) {
 	waitForStop(done)
 }
 
-func runLinuxPreflight() LinuxPreflightResult {
+// Capability-only preflight performs no remote policy acquisition.
+func runLinuxCapabilityPreflight() LinuxPreflightResult {
 	result := LinuxPreflightResult{
 		RuntimeOS:         runtime.GOOS,
 		RuntimeArch:       runtime.GOARCH,
@@ -306,10 +307,16 @@ func runLinuxPreflight() LinuxPreflightResult {
 
 	hasPrivilege := result.HasCapBPF || result.HasCapSysAdmin
 	result.EnforcementCapable = archSupported && cgroupV2 && hasPrivilege && memlockReady
-	// The shipping Linux loader constructs BPF instructions at runtime; it does not
-	// ship a generated object named "available". Actual load/attach is tested
-	// in attachEnforcer; this check only identifies a supported loader mode.
-	ebpfReady := linuxEBPFProgramReady(result.EBPFProgramStatus) && memlockReady
+	return result
+}
+
+func runLinuxPreflight() LinuxPreflightResult {
+	result := runLinuxCapabilityPreflight()
+	archSupported := archSupportsEnforcement(result.RuntimeArch)
+	cgroupV2 := result.CgroupV2
+	hasPrivilege := result.HasCapBPF || result.HasCapSysAdmin
+	// Actual BPF load and attach remain mandatory after preflight.
+	ebpfReady := linuxEBPFProgramReady(result.EBPFProgramStatus) && result.MemlockReady
 
 	config, controlPlaneStatus, policyErr := resolveLinuxRuntimePolicy(result)
 	result.ControlPlaneStatus = controlPlaneStatus

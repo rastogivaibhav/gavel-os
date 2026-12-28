@@ -12,10 +12,17 @@ const guardedStrictHostProfile = "strict"
 const guardedStrictPolicySchema = "gavel-guarded-policy-v4-strict"
 
 // Strict admission is a composition of existing OS controls, not a new
-// isolation engine. Remote TCP allowlists are not supported yet.
+// isolation engine. The old profile validator retains its local-only contract.
 func guardedHostProfile() (bool, error) {
+ return guardedHostProfileForComposed(false)
+}
+
+// Only the guarded launcher may select the composed branch after capturing
+// and validating explicit remote authority. No other caller is relaxed.
+func guardedHostProfileForComposed(composed bool) (bool, error) {
 	profile, set := os.LookupEnv(guardedHostProfileEnv)
 	if !set {
+        if composed {return false,fmt.Errorf("composed admission requires strict host profile")}
 		return false, nil
 	}
 	if profile != guardedStrictHostProfile {
@@ -27,7 +34,7 @@ func guardedHostProfile() (bool, error) {
 	if os.Getenv(guardedNetProfileEnv) != "tcp-services" {
 		return false, fmt.Errorf("strict host profile requires tcp-services network profile")
 	}
-	if os.Getenv("GAVEL_MACHINE_KEY") != "" || os.Getenv("GAVEL_POLICY_AUTHORITY") == "remote-required" {
+	if !composed && (os.Getenv("GAVEL_MACHINE_KEY") != "" || os.Getenv("GAVEL_POLICY_AUTHORITY") == "remote-required") {
 		return false, fmt.Errorf("strict host profile currently requires local policy authority")
 	}
 	return true, nil

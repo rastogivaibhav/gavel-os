@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"syscall"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -93,7 +96,7 @@ func TestGuardedHostProfilePayload(t *testing.T) {
 	if err != nil { t.Fatalf("allowed endpoint: %v",err) }
 	conn.Close()
 	conn, err = net.DialTimeout("tcp4",deny,time.Second)
-	if control {
+	if control || mode == "composed-local" {
 		if err != nil { t.Fatalf("positive denied-endpoint control: %v",err) }
 		conn.Close()
 	} else {
@@ -101,6 +104,11 @@ func TestGuardedHostProfilePayload(t *testing.T) {
 		if !errors.Is(err,syscall.EPERM) && !errors.Is(err,syscall.EACCES) { t.Fatalf("expected kernel denial: %v",err) }
 	}
 	if err := os.WriteFile(filepath.Join(root,"storage","work",mode),[]byte("ran"),0600); err != nil { t.Fatal(err) }
+	if mode == "composed-watchdog" {
+		// Must be terminated by the actual composed watchdog before normal exit.
+		time.Sleep(20*time.Second)
+		t.Fatal("composed watchdog failed to terminate payload")
+	}
 	if mode == "parent" {
 		cmd := exec.Command(binary,"-test.run=^TestGuardedHostProfilePayload$","-test.v","--","gavel-strict-probe","child",root,allow,deny,binary)
 		cmd.Stdin,cmd.Stdout,cmd.Stderr = os.Stdin,os.Stdout,os.Stderr
@@ -285,4 +293,124 @@ func TestKernelGuardedStrictHostProfile(t *testing.T) {
 		}
 	}
 	t.Log("KERNEL PROOF: restored aggregate admitted strict parent and child with permitted effects only; matching aggregate-bound approval")
+
+	// Compose on the same disposable reserved parent and strict filesystem,
+	// storage and resource contract. Separate addresses, not just ports,
+	// are necessary to demonstrate remote address-denial subtraction.
+	if err:=os.Unsetenv(guardedExpectedDigestEnv);err!=nil{t.Fatal(err)}
+	for _,mode:=range []string{"parent","child"}{
+		if err:=os.Remove(filepath.Join(root,"storage","work",mode));err!=nil{t.Fatal(err)}
+	}
+	remoteDenied,err:=net.ListenTCP("tcp4",&net.TCPAddr{IP:net.ParseIP("127.0.0.2")});if err!=nil{t.Fatal(err)}
+	defer remoteDenied.Close()
+	deny=remoteDenied
+	both,err:=json.Marshal([]string{allow.Addr().String(),deny.Addr().String()});if err!=nil{t.Fatal(err)}
+	t.Setenv(guardedTCPAllowEnv,string(both))
+	baseline:=hostBaselinePolicy{Parent:p.Path,Device:hostDeviceRule{2,1,5},Sysctl:"kernel/hostname"}
+	if err:=installHostDeviceRule(p.Path,baseline.Device);err!=nil{t.Fatal(err)}
+	devicePins,_,err:=hostDevicePins(p.Path,baseline.Device);if err!=nil{t.Fatal(err)}
+	defer func(){
+		for _,name:=range []string{"link","events","lost"}{if err:=os.Remove(filepath.Join(devicePins,name));err!=nil{t.Error(err)}}
+		if err:=os.Remove(devicePins);err!=nil{t.Error(err)}
+	}()
+	if err:=installHostSysctlRule(p.Path,baseline.Sysctl);err!=nil{t.Fatal(err)}
+	sysctlPin,_,err:=hostSysctlPin(p.Path,baseline.Sysctl);if err!=nil{t.Fatal(err)}
+	defer func(){if err:=os.Remove(sysctlPin);err!=nil{t.Error(err)}}()
+	baselineJSON,err:=json.Marshal(baseline);if err!=nil{t.Fatal(err)}
+	t.Setenv(guardedHostBaselineEnv,string(baselineJSON))
+	marker:=func(mode string)string{return filepath.Join(root,"storage","work",mode)}
+	assertAbsent:=func(mode string){t.Helper();if _,err:=os.Lstat(marker(mode));!os.IsNotExist(err){t.Fatalf("unexpected payload marker %s: %v",mode,err)}}
+	assertRan:=func(mode string){t.Helper();if raw,err:=os.ReadFile(marker(mode));err!=nil||string(raw)!="ran"{t.Fatalf("missing payload marker %s: %v",mode,err)}}
+	if err:=runGuardedAgent(argv("composed-local"));err!=nil{t.Fatal(err)}
+	assertRan("composed-local");count(allow,1);count(deny,1)
+	t.Log("KERNEL PROOF: same strict local policy admits both synthetic endpoints before remote restriction")
+
+	var calls,state atomic.Int32
+	response:=composedPolicyTestResponse()
+	response.HostID=linuxHostID()
+	response.RuntimeArch=preflight.RuntimeArch
+	response.RuntimeMode="enforce"
+	response.BlockedIPv4=[]string{"127.0.0.2"}
+	server:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+		n:=calls.Add(1)
+		var q RuntimePolicyRequest
+		if err:=json.NewDecoder(r.Body).Decode(&q);err!=nil||q.HostID!=response.HostID||q.RuntimeOS!="linux"||q.RuntimeArch!=response.RuntimeArch||q.RuntimeMode!="enforce"||!q.EnforcementCapable||r.Header.Get("X-Gavel-Host-Id")!=response.HostID||r.Header.Get("X-Gavel-Machine-Key")!="synthetic-composed"{
+			t.Error("legacy or incorrect remote fetch reached composed fixture");w.WriteHeader(400);return
+		}
+		res:=response
+		switch state.Load(){
+		case 1:w.WriteHeader(503);return
+		case 2:_,_=w.Write([]byte("{"));return
+		case 3:if n>=2{res.PolicyVersion="v2"}
+		case 4:if n>=3{res.PolicyVersion="v2"}
+		case 5:res.PolicyVersion="v2"
+		}
+		_,_=w.Write([]byte(composedPolicyTestJSON(t,res)))
+	}));defer server.Close()
+	t.Setenv("GAVEL_ENGINE_URL",server.URL)
+	t.Setenv("GAVEL_MACHINE_KEY","synthetic-composed")
+	t.Setenv("GAVEL_POLICY_AUTHORITY","remote-required")
+	for _,tc:=range []struct{key,value,reason string;unset bool}{
+		{"GAVEL_POLICY_AUTHORITY","","composed authority",false},
+		{"GAVEL_MACHINE_KEY","","composed authority",false},
+		{guardedHostBaselineEnv,"","mandatory host baseline",true},
+		{guardedHostBaselineEnv,"{}","host baseline contract",false},
+	}{
+		t.Run("composed_prerequisite_"+tc.key+tc.reason,func(t *testing.T){
+			t.Setenv(tc.key,tc.value)
+			if tc.unset{if err:=os.Unsetenv(tc.key);err!=nil{t.Fatal(err)}}
+			if err:=runGuardedAgent(argv("composed-remote"));err==nil||!strings.Contains(err.Error(),tc.reason){t.Fatalf("expected prerequisite refusal: %v",err)}
+			assertAbsent("composed-remote")
+			if calls.Load()!=0{t.Fatal("invalid composed prerequisite reached network")}
+		})
+	}
+	for _,mode:=range []int32{1,2,3}{
+		state.Store(mode);calls.Store(0)
+		err:=runGuardedAgent(argv("composed-remote"))
+		reason:="composed agent policy unavailable";wantCalls:=int32(1)
+		if mode==3{reason="pre-spawn remote authorization lost";wantCalls=2}
+		if err==nil||!strings.Contains(err.Error(),reason)||calls.Load()!=wantCalls{t.Fatalf("composed refusal %d: %v calls=%d",mode,err,calls.Load())}
+		assertAbsent("composed-remote");count(allow,0);count(deny,0)
+	}
+	t.Log("KERNEL PROOF: invalid prerequisites make no fetch; offline/malformed and post-pin changed remote authorization refuse before payload")
+	state.Store(0);calls.Store(0)
+	var previous string
+	remember:=func(pin string)error{
+		if strings.HasSuffix(pin,"_udp6"){previous=strings.TrimSuffix(filepath.Base(pin),"_udp6")}
+		return nil
+	}
+	if err:=runGuardedAgentWithPinCheckpoint(argv("composed-remote"),"",remember);err!=nil{t.Fatal(err)}
+	if calls.Load()!=2||!guardedCgroupName.MatchString(previous){t.Fatalf("expected two strict composed fetches and actual pinned child: %d %s",calls.Load(),previous)}
+	assertRan("composed-remote");count(allow,1);count(deny,0)
+	t.Log("KERNEL PROOF: actual composed launch subtracts remote-denied endpoint while retaining permitted connection")
+
+	// Build the exact approved v7 digest independently from resolved inputs.
+	local,err:=loadGuardedComposedLocal();if err!=nil{t.Fatal(err)}
+	resolvedBudget,err:=guardedResourceBudgetFromEnv(true);if err!=nil{t.Fatal(err)}
+	resolvedAggregate,err:=aggregateParentFromEnv(true);if err!=nil{t.Fatal(err)}
+	resolvedFS,err:=guardedFilesystemArguments();if err!=nil{t.Fatal(err)}
+	sealed,err:=guardedSeccompFile(true);if err!=nil{t.Fatal(err)}
+	_,approved,err:=buildGuardedComposedPolicy(local,421361,421361,resolvedFS,sealed,resolvedBudget,resolvedAggregate,&baseline,response.HostID,response)
+	sealed.Close();if err!=nil{t.Fatal(err)}
+	if err:=os.Remove(marker("composed-remote"));err!=nil{t.Fatal(err)}
+	state.Store(5);calls.Store(0)
+	if err:=restartGuardedAgent(previous,approved,argv("composed-remote"));err==nil||!strings.Contains(err.Error(),"digest mismatch"){t.Fatalf("stale composed restart approval: %v",err)}
+	assertAbsent("composed-remote");count(allow,0);count(deny,0)
+	state.Store(0);calls.Store(0)
+	if err:=restartGuardedAgent(previous,approved,argv("composed-remote"));err!=nil{t.Fatal(err)}
+	assertRan("composed-remote");count(allow,1);count(deny,0)
+	if calls.Load()!=2{t.Fatal("approved restart did not use exact composed acquisition")}
+	t.Log("KERNEL PROOF: changed v7 version refused restart; matching explicit approval admitted fresh protected workload")
+
+	// First two fetches authorize launch; the first periodic refresh changes
+	// the version. Payload writes its marker then stays alive until killed.
+	state.Store(4);calls.Store(0);previous=""
+	if err:=runGuardedAgentWithPinCheckpoint(argv("composed-watchdog"),"",remember);err==nil||!strings.Contains(err.Error(),"active guarded policy authorization lost"){t.Fatalf("expected active composed watchdog revocation: %v",err)}
+	assertRan("composed-watchdog");count(allow,1);count(deny,0)
+	if calls.Load()<3||!guardedCgroupName.MatchString(previous){t.Fatal("watchdog or pinned child evidence absent")}
+	if _,err:=os.Lstat(filepath.Join(p.Path,previous));!os.IsNotExist(err){t.Fatalf("revoked cgroup retained: %v",err)}
+	pinBase,err:=guardedPinPath(previous);if err!=nil{t.Fatal(err)}
+	for _,suffix:=range guardedNetworkPinSuffixes{if _,err:=os.Lstat(pinBase+suffix);!os.IsNotExist(err){t.Fatalf("revoked pin retained: %v",err)}}
+	if _,err:=os.Lstat(guardedLaunchRecordPath(previous));!os.IsNotExist(err){t.Fatalf("revoked provenance retained: %v",err)}
+	t.Log("KERNEL PROOF: periodic v7 authorization change terminates live protected workload before normal exit, with cgroup/pins/provenance cleaned")
 }

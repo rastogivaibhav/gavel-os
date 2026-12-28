@@ -44,12 +44,17 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("guarded runner requires a privileged supervisor in an isolated cgroup-v2 host")
 	}
-	strict, err := guardedHostProfile()
+	// Select before preflight: composed mode must never call the legacy
+	// policy resolver, including on an invalid or unavailable remote policy.
+	composed,err:=guardedComposedClientForLaunch()
+	if err!=nil{return fmt.Errorf("SECURITY BLOCKER: composed authority: %w",err)}
+	strict, err := guardedHostProfileForComposed(composed!=nil)
 	if err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: host profile: %w", err)
 	}
 	baseline,err:=guardedHostBaselineFromEnv()
 	if err!=nil{return fmt.Errorf("SECURITY BLOCKER: host baseline contract: %w",err)}
+	if composed!=nil&&baseline==nil{return fmt.Errorf("SECURITY BLOCKER: composed admission requires mandatory host baseline")}
 	aggregate, err := aggregateParentFromEnv(strict)
 	if err != nil { return fmt.Errorf("SECURITY BLOCKER: aggregate parent contract: %w",err) }
 	budget, err := guardedResourceBudgetFromEnv(strict)
@@ -83,26 +88,38 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	if strict {
 		if err:=verifyGuardedStorage(budget,uid,gid,fsArgs);err!=nil{return fmt.Errorf("SECURITY BLOCKER: storage budget: %w",err)}
 	}
-	preflight := runLinuxPreflight()
+	var preflight LinuxPreflightResult
+	if composed!=nil {
+		preflight=runLinuxCapabilityPreflight()
+		preflight.PolicySource="control_plane"
+		preflight.RuntimeMode,preflight.ReasonCode=decideLinuxRuntimeMode(archSupportsEnforcement(preflight.RuntimeArch),preflight.CgroupV2,preflight.HasCapBPF||preflight.HasCapSysAdmin,linuxEBPFProgramReady(preflight.EBPFProgramStatus)&&preflight.MemlockReady,true)
+	}else{
+		preflight=runLinuxPreflight()
+	}
 	if approval != "" && preflight.PolicySource != "control_plane" {
 		return fmt.Errorf("SECURITY BLOCKER: approved restart requires remote policy authority")
 	}
 	if !preflight.EnforcementCapable || !linuxEBPFProgramReady(preflight.EBPFProgramStatus) || !preflight.CgroupV2 {
 		return fmt.Errorf("SECURITY BLOCKER: kernel or cgroup preflight failed: %s", preflight.ReasonCode)
 	}
-	config, status, err := resolveLinuxRuntimePolicy(preflight)
-	if err != nil {
-		return fmt.Errorf("SECURITY BLOCKER: agent policy unavailable: %w", err)
+	var config LinuxEnforcerConfig
+	if composed!=nil{
+		config,err=loadGuardedComposedLocal()
+		if err!=nil{return fmt.Errorf("SECURITY BLOCKER: strict local policy: %w",err)}
+		if err:=validateGuardedCgroup(preflight.CgroupPath);err!=nil{return fmt.Errorf("SECURITY BLOCKER: untrusted cgroup parent: %w",err)}
+		if err:=baseline.verify(preflight.CgroupPath);err!=nil{return fmt.Errorf("SECURITY BLOCKER: host baseline: %w",err)}
+		if err:=aggregate.verify(preflight.CgroupPath,budget);err!=nil{return fmt.Errorf("SECURITY BLOCKER: aggregate parent: %w",err)}
+	}else{
+		var status string
+		config,status,err=resolveLinuxRuntimePolicy(preflight)
+		if err!=nil{return fmt.Errorf("SECURITY BLOCKER: agent policy unavailable: %w",err)}
+		if preflight.PolicySource=="control_plane"&&status!="online"{return fmt.Errorf("SECURITY BLOCKER: control-plane runtime policy is not online: %s",status)}
+		// Never substitute host-supplied PIDs for guarded workload attribution.
+		config.MonitoredPIDs=nil
+		config.ProtectAll=true
+		if err:=configureGuardedTCPProfile(&config);err!=nil{return fmt.Errorf("SECURITY BLOCKER: TCP service profile: %w",err)}
 	}
-	if preflight.PolicySource == "control_plane" && status != "online" {
-		return fmt.Errorf("SECURITY BLOCKER: control-plane runtime policy is not online: %s", status)
-	}
-	// Never accept host supplied PIDs as a substitute for workload attribution.
-	// Every task in this dedicated cgroup, including descendants, is in-scope.
-	config.MonitoredPIDs = nil
-	config.ProtectAll = true
-	if err := configureGuardedTCPProfile(&config); err != nil { return fmt.Errorf("SECURITY BLOCKER: TCP service profile: %w", err) }
-	if strict && (len(fsArgs) == 0 || !config.TCPOnly || preflight.PolicySource != "local_env") {
+	if strict && (len(fsArgs) == 0 || !config.TCPOnly || (composed==nil&&preflight.PolicySource != "local_env")) {
 		return fmt.Errorf("SECURITY BLOCKER: strict host profile requires effective filesystem and default-deny TCP policy")
 	}
 	if !linuxPolicyConfigured(config) {
@@ -114,8 +131,23 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 		return fmt.Errorf("SECURITY BLOCKER: cannot prepare syscall policy: %w", err)
 	}
 	defer filter.Close()
-	digest, err := guardedPolicyDigestWithHostBaseline(config, uid, gid, preflight.PolicySource, fsArgs, filter, budget, aggregate, baseline)
-	if err != nil { return fmt.Errorf("SECURITY BLOCKER: policy digest: %w", err) }
+	var digest string
+	schema:=guardedPolicySchemaForBaseline(aggregate,baseline)
+	var remoteCheck func(context.Context)error
+	if composed!=nil{
+		resolver,err:=newGuardedComposedResolver(composed,preflight,config,uid,gid,fsArgs,filter,budget,aggregate,baseline)
+		if err!=nil{return fmt.Errorf("SECURITY BLOCKER: composed policy contract: %w",err)}
+		config,digest,err=resolver.resolve(context.Background())
+		if err!=nil{return fmt.Errorf("SECURITY BLOCKER: composed agent policy unavailable: %w",err)}
+		schema=guardedComposedPolicySchema
+		remoteCheck=func(ctx context.Context)error{return resolver.check(ctx,digest)}
+	}else{
+		digest,err=guardedPolicyDigestWithHostBaseline(config,uid,gid,preflight.PolicySource,fsArgs,filter,budget,aggregate,baseline)
+		if err!=nil{return fmt.Errorf("SECURITY BLOCKER: policy digest: %w",err)}
+		if preflight.PolicySource=="control_plane"{
+			remoteCheck=func(ctx context.Context)error{return checkGuardedRemotePolicy(ctx,preflight,uid,gid,fsArgs,filter,digest)}
+		}
+	}
 	if approval != "" {
 		if err := verifyGuardedApprovedDigest(approval, digest); err != nil {
 			return fmt.Errorf("SECURITY BLOCKER: restart approval: %w", err)
@@ -230,7 +262,7 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	}
 	pinned = true
 	log.Printf("persistent protected kernel link pinned at %s", pin)
-	log.Printf("guarded_policy_snapshot schema=%s digest=%s cgroup=%s uid=%d gid=%d source=%s", guardedPolicySchemaForBaseline(aggregate,baseline), digest, cg, uid, gid, preflight.PolicySource)
+	log.Printf("guarded_policy_snapshot schema=%s digest=%s cgroup=%s uid=%d gid=%d source=%s", schema, digest, cg, uid, gid, preflight.PolicySource)
 
 	cgfd, err := os.Open(cg)
 	if err != nil {
@@ -288,10 +320,8 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	}
 	// Revalidate remote authorization after attaching all links, immediately
 	// before spawning. This narrows (but cannot eliminate) the remote race.
-	if preflight.PolicySource == "control_plane" {
-		if err := checkGuardedRemotePolicy(context.Background(), preflight, uid, gid, fsArgs, filter, digest); err != nil {
-			return fmt.Errorf("SECURITY BLOCKER: pre-spawn remote authorization lost: %w", err)
-		}
+	if remoteCheck!=nil {
+		if err:=remoteCheck(context.Background());err!=nil{return fmt.Errorf("SECURITY BLOCKER: pre-spawn remote authorization lost: %w",err)}
 	}
 	// Mark all ambient non-stdio descriptors close-on-exec. os/exec
 	// deliberately remaps only the sealed filter from ExtraFiles to FD 3.
@@ -325,7 +355,7 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	if err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: launch provenance boot identity: %w", err)
 	}
-	record := guardedLaunchRecord{Version: 1, BootID: boot.BootID, Identity: id, Schema: guardedPolicySchemaForBaseline(aggregate,baseline), Digest: digest}
+	record := guardedLaunchRecord{Version: 1, BootID: boot.BootID, Identity: id, Schema: schema, Digest: digest}
 	published, err := publishGuardedLaunchRecordAt(guardedLifecycleRoot, record)
 	if published {
 		launchRecord = &record
@@ -356,15 +386,13 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	// while the original immutable enforcement remains installed.
 	var watchdog <-chan error
 	var watcherDone chan struct{}
-	if preflight.PolicySource == "control_plane" {
+	if remoteCheck!=nil {
 		result := make(chan error, 1)
 		watchdog = result
 		watcherDone = make(chan struct{})
 		go func() {
 			defer close(watcherDone)
-			result <- watchGuardedRemotePolicy(ctx, guardedPolicyWatchInterval, func(ctx context.Context) error {
-				return checkGuardedRemotePolicy(ctx, preflight, uid, gid, fsArgs, filter, digest)
-			})
+			result <- watchGuardedRemotePolicy(ctx, guardedPolicyWatchInterval, remoteCheck)
 		}()
 		defer func() { cancel(); <-watcherDone }()
 	}
