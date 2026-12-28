@@ -95,6 +95,14 @@ func guardedPolicySchemaForBaseline(aggregate *aggregateParentPolicy,baseline *h
 }
 
 func guardedPolicyDigestWithHostBaseline(config LinuxEnforcerConfig, uid,gid uint32, source string, fsArgs []string, filter *os.File, budget *guardedResourceBudget, aggregate *aggregateParentPolicy, baseline *hostBaselinePolicy)(string,error){
+ return guardedPolicyDigestForSchema(guardedLaunchSchema(),config,uid,gid,source,fsArgs,filter,budget,aggregate,baseline)
+}
+
+// Explicit base schema permits the offline composed-policy builder to reuse
+// the exact v6 snapshot without consulting or changing supervisor environment.
+// Existing callers retain their original schema selection and digest bytes.
+func guardedPolicyDigestForSchema(baseSchema string, config LinuxEnforcerConfig, uid,gid uint32, source string, fsArgs []string, filter *os.File, budget *guardedResourceBudget, aggregate *aggregateParentPolicy, baseline *hostBaselinePolicy)(string,error){
+ if baseSchema!=guardedPolicySchema&&baseSchema!=guardedStrictPolicySchema{return "",fmt.Errorf("invalid base policy schema")}
 	if filter==nil || !config.ProtectAll || len(config.MonitoredPIDs)!=0 {
 		return "",fmt.Errorf("expected resolved guarded configuration and sealed filter")
 	}
@@ -117,7 +125,7 @@ func guardedPolicyDigestWithHostBaseline(config LinuxEnforcerConfig, uid,gid uin
 	slices.Sort(tcp)
 	tcp=slices.Compact(tcp)
 	snapshot:=guardedPolicySnapshot{
-		Schema:guardedLaunchSchema(),Arch:runtime.GOARCH,Source:source,UID:uid,GID:gid,
+		Schema:baseSchema,Arch:runtime.GOARCH,Source:source,UID:uid,GID:gid,
 		ProtectAll:config.ProtectAll,TCPOnly:config.TCPOnly,BlockedIPv4:ip4,BlockedIPv6:ip6,AllowedTCP:tcp,
 		Proxy:config.Proxy,LandlockArgs:append([]string{},fsArgs...),SeccompSHA256:hex.EncodeToString(hash.Sum(nil)),
 	}

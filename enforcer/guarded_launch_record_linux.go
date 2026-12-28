@@ -38,7 +38,7 @@ func validateGuardedLaunchRecord(record guardedLaunchRecord, bootID string, id g
 		return fmt.Errorf("launch provenance identity or boot mismatch")
 	}
 	switch record.Schema {
-	case guardedPolicySchema, guardedStrictPolicySchema, guardedAggregatePolicySchema, guardedHostBaselinePolicySchema:
+	case guardedPolicySchema, guardedStrictPolicySchema, guardedAggregatePolicySchema, guardedHostBaselinePolicySchema, guardedComposedPolicySchema:
 	default:
 		return fmt.Errorf("unknown launch provenance policy schema")
 	}
