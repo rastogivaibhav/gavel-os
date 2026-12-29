@@ -34,7 +34,14 @@ test_strict_insufficient_clearance if {
 }
 
 test_strict_missing_marker if {
-    denied := object.union(strict_input, {"identity": object.remove(strict_input.identity, {"runtime_contract"})})
+    denied := {
+        "identity": object.remove(strict_input.identity, {"runtime_contract"}),
+        "resource": strict_input.resource,
+    }
+    "runtime_contract" in object.keys(strict_input.identity)
+    not "runtime_contract" in object.keys(denied.identity)
+    object.keys(denied.identity) == object.keys(strict_input.identity) - {"runtime_contract"}
+    denied.resource == strict_input.resource
     not strict_runtime_allow_v1 with input as denied with data.blocked_actions as [] with data.blocked_roles as []
 }
 
@@ -54,6 +61,13 @@ test_strict_bad_clearance if {
 }
 
 test_strict_missing_resource if {
-    denied := object.union(strict_input, {"resource": object.remove(strict_input.resource, {"action"})})
+    denied := {
+        "identity": strict_input.identity,
+        "resource": object.remove(strict_input.resource, {"action"}),
+    }
+    "action" in object.keys(strict_input.resource)
+    not "action" in object.keys(denied.resource)
+    object.keys(denied.resource) == object.keys(strict_input.resource) - {"action"}
+    denied.identity == strict_input.identity
     not strict_runtime_allow_v1 with input as denied with data.blocked_actions as [] with data.blocked_roles as []
 }
