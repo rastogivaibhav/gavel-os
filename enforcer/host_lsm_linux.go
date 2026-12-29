@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -194,20 +195,42 @@ func attachHostLSMProbe(program io.Closer) (io.Closer, error) {
 	return l, nil
 }
 
+// The assembler requires concrete LittleEndian or BigEndian, not the
+// NativeEndian wrapper. Reuse the established device-program conversion.
+func verifyHostLSMProbeTag(tag string) error {
+	decoded, err := hex.DecodeString(tag)
+	if err != nil || len(decoded) != 8 || tag == "0000000000000000" {
+		return fmt.Errorf("LSM probe program tag unavailable or malformed: %q", tag)
+	}
+	order := hostDeviceInstructionByteOrder(binary.NativeEndian)
+	matches, err := hostLSMProbeInstructions().HasTag(tag, order)
+	if err != nil {
+		return fmt.Errorf("encode/hash expected LSM probe program: %w", err)
+	}
+	if !matches {
+		return fmt.Errorf("LSM probe program tag mismatch: actual=%q", tag)
+	}
+	return nil
+}
+
 func verifyHostLSMProbe(program, attached io.Closer, target uint32) (hostLSMEvidence, error) {
 	pi, err := program.(*ebpf.Program).Info()
-	if err != nil { return hostLSMEvidence{}, err }
+	if err != nil { return hostLSMEvidence{}, fmt.Errorf("LSM program info: %w", err) }
 	pid, ok := pi.ID()
-	matches, tagErr := hostLSMProbeInstructions().HasTag(pi.Tag, binary.NativeEndian)
-	if !ok || pid == 0 || pi.Type != ebpf.LSM || pi.Tag == "" || tagErr != nil || !matches {
-		return hostLSMEvidence{}, fmt.Errorf("owned LSM program identity mismatch")
+	if !ok || pid == 0 || pi.Type != ebpf.LSM {
+		return hostLSMEvidence{}, fmt.Errorf("owned LSM program identity mismatch: id=%d available=%t type=%s", pid, ok, pi.Type)
+	}
+	if err := verifyHostLSMProbeTag(pi.Tag); err != nil {
+		return hostLSMEvidence{}, fmt.Errorf("owned LSM program id=%d type=%s: %w", pid, pi.Type, err)
 	}
 	li, err := attached.(link.Link).Info()
-	if err != nil { return hostLSMEvidence{}, err }
+	if err != nil { return hostLSMEvidence{}, fmt.Errorf("LSM link info: %w", err) }
 	trace := li.Tracing()
-	if li.Type != link.TracingType || li.ID == 0 || li.Program != pid || trace == nil ||
-		ebpf.AttachType(trace.AttachType) != ebpf.AttachLSMMac || uint32(trace.TargetBtfId) != target {
-		return hostLSMEvidence{}, fmt.Errorf("owned LSM link identity or target mismatch")
+	if li.Type != link.TracingType || li.ID == 0 || li.Program != pid || trace == nil {
+		return hostLSMEvidence{}, fmt.Errorf("owned LSM link identity mismatch: link=%d type=%d program=%d expected_program=%d tracing_info=%t", li.ID, li.Type, li.Program, pid, trace != nil)
+	}
+	if ebpf.AttachType(trace.AttachType) != ebpf.AttachLSMMac || uint32(trace.TargetBtfId) != target {
+		return hostLSMEvidence{}, fmt.Errorf("owned LSM link target mismatch: link=%d attach=%d target=%d expected_target=%d", li.ID, trace.AttachType, trace.TargetBtfId, target)
 	}
 	return hostLSMEvidence{Target: target, Program: pid, Link: li.ID}, nil
 }

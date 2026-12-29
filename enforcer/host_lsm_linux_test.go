@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -51,6 +52,27 @@ func TestHostLSMProbePassThroughAndHook(t *testing.T) {
 	}{
 		f:=valid();change(f)
 		if err:=verifyHostLSMHook(f);err==nil{t.Fatal("accepted incompatible hook")}
+	}
+}
+
+func TestHostLSMProbeTagConcreteEndian(t *testing.T) {
+	order := hostDeviceInstructionByteOrder(binary.NativeEndian)
+	if order != binary.LittleEndian && order != binary.BigEndian {
+		t.Fatal("expected concrete assembler byte order")
+	}
+	tag, err := hostLSMProbeInstructions().Tag(order)
+	if err != nil { t.Fatal(err) }
+	if err := verifyHostLSMProbeTag(tag); err != nil {
+		t.Fatalf("exact probe tag rejected: %v", err)
+	}
+	other := asm.Instructions{asm.Mov.Imm(asm.R0, 0), asm.Return()}
+	wrong, err := other.Tag(order)
+	if err != nil { t.Fatal(err) }
+	if wrong == tag { t.Fatal("fixture tags must differ") }
+	for _, bad := range []string{"", "0000000000000000", "zzzzzzzzzzzzzzzz", "abc", tag+"00", wrong} {
+		if err := verifyHostLSMProbeTag(bad); err == nil {
+			t.Fatalf("invalid probe tag accepted: %q", bad)
+		}
 	}
 }
 
