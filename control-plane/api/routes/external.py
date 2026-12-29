@@ -14,7 +14,7 @@ from api.control_plane import (
     evaluate_runtime_decision,
     require_machine_auth,
 )
-from api.machine_principals import runtime_policy_host
+from api.machine_principals import STRICT_MACHINE_AUTH_MODE, runtime_policy_host
 from api.middleware.rate_limit import (
     LIMIT_HEARTBEAT,
     LIMIT_POLICY,
@@ -35,6 +35,7 @@ from api.runtime_contract import (
     RuntimeEventType,
     RuntimeVerdict,
 )
+from api.strict_runtime_policy import StrictPolicyError, strict_request_supported
 from api.strict_runtime_validation import (
     evaluate_strict_runtime_decision,
     resolve_strict_runtime_contract,
@@ -365,14 +366,21 @@ async def validate_runtime_action(request: Request, payload: MachineValidateRequ
 @_rate_limit(LIMIT_POLICY)
 async def get_runtime_policy(request: Request, payload: MachinePolicyRequest):
     host_id = runtime_policy_host(request, payload.host_id)
-    policy = build_runtime_policy(
-        app=request.app,
-        host_id=host_id,
-        runtime_os=payload.runtime_os,
-        runtime_arch=payload.runtime_arch,
-        runtime_mode=payload.runtime_mode,
-        enforcement_capable=payload.enforcement_capable,
-    )
+    strict = request.scope.get("state", {}).get("gavel_auth_mode") == STRICT_MACHINE_AUTH_MODE
+    if strict and not strict_request_supported(payload):
+        raise HTTPException(status_code=400, detail="Unsupported strict runtime policy request")
+    try:
+        policy = build_runtime_policy(
+            app=request.app,
+            host_id=host_id,
+            runtime_os=payload.runtime_os,
+            runtime_arch=payload.runtime_arch,
+            runtime_mode=payload.runtime_mode,
+            enforcement_capable=payload.enforcement_capable,
+            strict_composed=strict,
+        )
+    except StrictPolicyError:
+        raise HTTPException(status_code=503, detail="Strict runtime policy unavailable") from None
     await _broadcast_runtime_event(
         RuntimeEventEnvelope(
             event_type=RuntimeEventType.COMPONENT_HEALTH,
