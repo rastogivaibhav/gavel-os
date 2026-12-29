@@ -78,6 +78,13 @@ type LinuxRuntimeEvent struct {
 }
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "host-lsm-preflight" {
+		if len(os.Args) != 2 { log.Fatal("usage: gavel-enforcer host-lsm-preflight") }
+		evidence, err := probeHostLSMCapability()
+		if err != nil { log.Fatalf("BPF LSM CAPABILITY BLOCKED: %v", err) }
+		log.Printf("BPF LSM CAPABILITY VERIFIED: hook=%s target_btf_id=%d program_id=%d link_id=%d cleanup=verified; no operative LSM policy installed", hostLSMHook, evidence.Target, evidence.Program, evidence.Link)
+		return
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "host-admit" {
 		r, err := parseHostAdmission(os.Args[2:]); if err != nil { log.Fatal(err) }
 		if err := runHostAdmission(r); err != nil { log.Fatalf("HOST ADMISSION FAILED: %v", err) }
@@ -165,6 +172,9 @@ func main() {
 			log.Fatalf("SECURITY BLOCKER: orphan recovery incomplete: %v", err)
 		}
 		return
+	}
+	if _, set := os.LookupEnv(hostLSMCapabilityEnv); set {
+		log.Fatal("SECURITY BLOCKER: BPF LSM capability contract requires guarded run/restart or host-admit; daemon is not workload admission")
 	}
 	if _, set := os.LookupEnv(guardedHostProfileEnv); set {
 		log.Fatal("SECURITY BLOCKER: host protection profile requires guarded run or restart; daemon monitoring is not strict containment")

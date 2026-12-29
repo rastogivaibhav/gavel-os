@@ -44,6 +44,11 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("guarded runner requires a privileged supervisor in an isolated cgroup-v2 host")
 	}
+	// Explicit capability contract is independent of the existing cgroup
+	// policy; refusal precedes leases, policy acquisition and child creation.
+	if err := requireHostLSMCapability(); err != nil {
+		return fmt.Errorf("SECURITY BLOCKER: BPF LSM prerequisite: %w", err)
+	}
 	// Select before preflight: composed mode must never call the legacy
 	// policy resolver, including on an invalid or unavailable remote policy.
 	composed,err:=guardedComposedClientForLaunch()
