@@ -213,6 +213,14 @@ jobs:
         with:
           go-version-file: enforcer/go.mod
           cache: false
+      - name: Set up Python for actual strict controller fixture
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install existing control-plane dependencies for kernel fixture
+        run: |
+          python -m venv "$RUNNER_TEMP/gavel-kernel-python"
+          "$RUNNER_TEMP/gavel-kernel-python/bin/python" -m pip install -r control-plane/requirements.txt
       - name: Verify regression runner failure semantics
         run: python3 scripts/kernel_regression.py --self-test
       - name: Mount bpffs
@@ -222,7 +230,9 @@ jobs:
           fi
           findmnt -n -o FSTYPE --target /sys/fs/bpf | grep -qx bpf
       - name: Execute complete kernel assertion inventory
-        run: python3 scripts/kernel_regression.py --isolated-vm --evidence kernel-evidence
+        run: |
+          "$RUNNER_TEMP/gavel-kernel-python/bin/python" scripts/kernel_regression.py \
+            --isolated-vm --evidence kernel-evidence
       - name: Execute registration-independent DAC mechanism control
         run: |
           set -euo pipefail

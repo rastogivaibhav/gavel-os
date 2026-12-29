@@ -82,7 +82,7 @@ func TestGuardedHostProfilePayload(t *testing.T) {
 	if control {
 		if os.Getenv("GAVEL_SYNTHETIC_CREDENTIAL") != "canary" { t.Fatal("control missing canary") }
 	} else {
-		for _, key := range []string{"GAVEL_SYNTHETIC_CREDENTIAL","AWS_SECRET_ACCESS_KEY","OPENAI_API_KEY","PYTHONPATH","HOME","GAVEL_AGENT_HOST_PROFILE"} {
+		for _, key := range []string{"GAVEL_SYNTHETIC_CREDENTIAL","AWS_SECRET_ACCESS_KEY","OPENAI_API_KEY","PYTHONPATH","HOME","GAVEL_AGENT_HOST_PROFILE","GAVEL_MACHINE_KEY"} {
 			if _, present := os.LookupEnv(key); present { t.Fatalf("ambient environment leaked: %s",key) }
 		}
 		if os.Getenv("PATH") != "/usr/bin:/bin" || os.Getenv("LANG") != "C" { t.Fatal("strict environment missing") }
@@ -104,6 +104,20 @@ func TestGuardedHostProfilePayload(t *testing.T) {
 		if !errors.Is(err,syscall.EPERM) && !errors.Is(err,syscall.EACCES) { t.Fatalf("expected kernel denial: %v",err) }
 	}
 	if err := os.WriteFile(filepath.Join(root,"storage","work",mode),[]byte("ran"),0600); err != nil { t.Fatal(err) }
+	if mode == "controller-remote" {
+		// Keep the actual guarded child alive while the supervisor verifies
+		// the published boot-local v7 record. No ambient control descriptor.
+		deadline := time.Now().Add(8 * time.Second)
+		for {
+			if _, err := os.Stat(filepath.Join(root, "storage", "work", "controller-release")); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("controller provenance observer did not release payload")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
 	if mode == "composed-watchdog" {
 		// Must be terminated by the actual composed watchdog before normal exit.
 		time.Sleep(20*time.Second)
@@ -117,6 +131,15 @@ func TestGuardedHostProfilePayload(t *testing.T) {
 }
 
 func TestKernelGuardedStrictHostProfile(t *testing.T) {
+	runKernelStrictHostProfile(t, false)
+}
+
+func TestKernelGuardedControllerPolicy(t *testing.T) {
+	runKernelStrictHostProfile(t, true)
+}
+
+func runKernelStrictHostProfile(t *testing.T, actualController bool) {
+	t.Helper()
 	if os.Getenv("GAVEL_RUN_KERNEL_TESTS") != "1" { t.Skip("requires authorized isolated VM") }
 	if os.Geteuid() != 0 { t.Fatal("requires root") }
 	root,err := os.MkdirTemp("/mnt","gavel-strict-host-")
@@ -324,6 +347,11 @@ func TestKernelGuardedStrictHostProfile(t *testing.T) {
 	if err:=runGuardedAgent(argv("composed-local"));err!=nil{t.Fatal(err)}
 	assertRan("composed-local");count(allow,1);count(deny,1)
 	t.Log("KERNEL PROOF: same strict local policy admits both synthetic endpoints before remote restriction")
+
+	if actualController {
+		proveStrictControllerKernel(t, p.Path, &baseline, root, argv, allow, deny, count)
+		return
+	}
 
 	var calls,state atomic.Int32
 	response:=composedPolicyTestResponse()

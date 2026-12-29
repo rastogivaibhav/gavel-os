@@ -43,6 +43,7 @@ CASES = {
     "TestKernelGuardedEnforcementFaults": 180,
     "TestKernelGuardedPartialRollbackSurvivor": 90,
     "TestKernelGuardedStrictHostProfile": 65,
+    "TestKernelGuardedControllerPolicy": 90,
     "TestKernelGuardedResourceBudgets": 90,
     "TestKernelGuardedStorageBudget": 90,
     "TestKernelAggregateParentAdmission": 45,
@@ -166,10 +167,13 @@ def execute(evidence):
                 name, seconds = case["name"], case["timeout_seconds"]
                 print(f"Running {name}", flush=True)
                 start = time.monotonic()
-                argv = [
-                    "sudo", "-n", "env", "GAVEL_RUN_KERNEL_TESTS=1", "timeout",
-                     "--kill-after=5s", f"{seconds+5}s", str(binary),
-                     "-test.run", "^"+name+"$", "-test.v", f"-test.timeout={seconds}s"]
+                argv = ["sudo", "-n", "env", "GAVEL_RUN_KERNEL_TESTS=1"]
+                if name == "TestKernelGuardedControllerPolicy":
+                    # Preserve the exact interpreter/venv with installed CP dependencies.
+                    # Pass no ambient credentials or arbitrary PYTHONPATH through sudo.
+                    argv.append("GAVEL_FIXTURE_CONTROLLER_PYTHON=" + sys.executable)
+                argv += ["timeout", "--kill-after=5s", f"{seconds+5}s", str(binary),
+                         "-test.run", "^"+name+"$", "-test.v", f"-test.timeout={seconds}s"]
                 try:
                     proc = subprocess.run(argv, cwd=ROOT, stdout=subprocess.PIPE,
                                           stderr=subprocess.STDOUT, text=True, errors="replace",
