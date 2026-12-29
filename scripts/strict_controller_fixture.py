@@ -6,8 +6,10 @@ The supervisor owns the pre-bound listener and kills/reaps this subprocess.
 Do not deploy this app or expose it on a non-loopback interface.
 """
 
+import json
 import os
 import socket
+import time
 
 import uvicorn
 from fastapi import FastAPI
@@ -49,9 +51,33 @@ def main():
     async def health():
         return {"fixture": "ready"}
 
+    async def observe_response(scope, receive, send):
+        # Observe, but do not alter, the actual ASGI policy response. Never
+        # log the request, headers, credentials or unsuccessful response.
+        successful = False
+
+        async def observed_send(message):
+            nonlocal successful
+            if message["type"] == "http.response.start":
+                successful = message["status"] == 200
+            if (
+                scope.get("path") == "/external/runtime/policy"
+                and successful
+                and message["type"] == "http.response.body"
+                and not message.get("more_body", False)
+            ):
+                policy = json.loads(message["body"])
+                print("CONTROLLER RESPONSE " + json.dumps({
+                    "host": policy["host_id"], "version": policy["policy_version"],
+                    "ipv4": policy["blocked_ipv4"], "time_ns": time.time_ns(),
+                }), flush=True)
+            await send(message)
+
+        await app(scope, receive, observed_send)
+
     print("CONTROLLER FIXTURE actual ASGI route; synthetic dependency readiness", flush=True)
     config = uvicorn.Config(
-        app, log_level="warning", access_log=False, lifespan="off",
+        observe_response, log_level="warning", access_log=False, lifespan="off",
         proxy_headers=False, timeout_keep_alive=1,
     )
     uvicorn.Server(config).run(sockets=[listener])

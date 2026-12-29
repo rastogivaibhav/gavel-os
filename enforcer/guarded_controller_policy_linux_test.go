@@ -72,6 +72,19 @@ func strictFixtureDigest(value string) string {
 
 func startStrictController(t *testing.T, registry map[string]string, blocked string) *strictControllerFixture {
 	t.Helper()
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.ParseIP("127.0.0.1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	return startStrictControllerOn(t, listener, registry, blocked, "sc07d-v1")
+}
+
+// The rotation fixture retains the supervisor listener while each actual
+// Python process is stopped and reaped, then starts its replacement on a
+// duplicate of that same bound socket. The HTTP address never changes.
+func startStrictControllerOn(t *testing.T, listener *net.TCPListener, registry map[string]string, blocked, version string) *strictControllerFixture {
+	t.Helper()
 	python := os.Getenv("GAVEL_FIXTURE_CONTROLLER_PYTHON")
 	if !filepath.IsAbs(python) {
 		t.Fatal("mandatory controller fixture requires an absolute Python interpreter")
@@ -91,11 +104,6 @@ func startStrictController(t *testing.T, registry map[string]string, blocked str
 		t.Fatal(err)
 	}
 	defer logFile.Close()
-	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.ParseIP("127.0.0.1")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
 	fd, err := listener.File()
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +122,7 @@ func startStrictController(t *testing.T, registry map[string]string, blocked str
 		"JWT_PRIVATE_KEY_PATH="+filepath.Join(private, "private.pem"),
 		"JWT_PUBLIC_KEY_PATH="+filepath.Join(private, "public.pem"),
 		"GAVEL_RUN_KERNEL_TESTS=1", "GAVEL_RUNTIME_MACHINE_PRINCIPALS="+string(raw),
-		"GAVEL_RUNTIME_BLOCKED_IPS="+blocked, "GAVEL_RUNTIME_POLICY_VERSION=sc07d-v1",
+		"GAVEL_RUNTIME_BLOCKED_IPS="+blocked, "GAVEL_RUNTIME_POLICY_VERSION="+version,
 	}
 	cmd.ExtraFiles = []*os.File{fd}
 	cmd.Stdout, cmd.Stderr = logFile, logFile
@@ -129,7 +137,6 @@ func startStrictController(t *testing.T, registry map[string]string, blocked str
 	go func() { s.done <- cmd.Wait() }()
 	t.Cleanup(func() { s.stop(t) })
 	fd.Close()
-	listener.Close()
 	client := &http.Client{
 		Timeout: 300 * time.Millisecond,
 		Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},

@@ -44,6 +44,7 @@ CASES = {
     "TestKernelGuardedPartialRollbackSurvivor": 90,
     "TestKernelGuardedStrictHostProfile": 65,
     "TestKernelGuardedControllerPolicy": 90,
+    "TestKernelGuardedControllerRotation": 100,
     "TestKernelGuardedResourceBudgets": 90,
     "TestKernelGuardedStorageBudget": 90,
     "TestKernelAggregateParentAdmission": 45,
@@ -168,7 +169,7 @@ def execute(evidence):
                 print(f"Running {name}", flush=True)
                 start = time.monotonic()
                 argv = ["sudo", "-n", "env", "GAVEL_RUN_KERNEL_TESTS=1"]
-                if name == "TestKernelGuardedControllerPolicy":
+                if name in ("TestKernelGuardedControllerPolicy", "TestKernelGuardedControllerRotation"):
                     # Preserve the exact interpreter/venv with installed CP dependencies.
                     # Pass no ambient credentials or arbitrary PYTHONPATH through sudo.
                     argv.append("GAVEL_FIXTURE_CONTROLLER_PYTHON=" + sys.executable)

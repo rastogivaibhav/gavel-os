@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"syscall"
 	"sync/atomic"
@@ -92,6 +93,10 @@ func TestGuardedHostProfilePayload(t *testing.T) {
 	if control {
 		if err != nil || string(data) != "synthetic" { t.Fatalf("positive secret read: %v",err) }
 	} else if !errors.Is(err,syscall.EACCES) && !errors.Is(err,syscall.EPERM) { t.Fatalf("secret read not denied: %v",err) }
+	if mode == "controller-rotation-new" {
+		// A fresh approved launch under v2 may use the other local endpoint.
+		allow, deny = deny, allow
+	}
 	conn, err := net.DialTimeout("tcp4",allow,time.Second)
 	if err != nil { t.Fatalf("allowed endpoint: %v",err) }
 	conn.Close()
@@ -103,7 +108,15 @@ func TestGuardedHostProfilePayload(t *testing.T) {
 		if conn != nil { conn.Close(); t.Fatal("prohibited connection succeeded") }
 		if !errors.Is(err,syscall.EPERM) && !errors.Is(err,syscall.EACCES) { t.Fatalf("expected kernel denial: %v",err) }
 	}
+	if mode == "controller-rotation-live" {
+		if err := os.WriteFile(filepath.Join(root,"storage","work","controller-rotation-pid"),[]byte(strconv.Itoa(os.Getpid())),0600); err != nil { t.Fatal(err) }
+	}
 	if err := os.WriteFile(filepath.Join(root,"storage","work",mode),[]byte("ran"),0600); err != nil { t.Fatal(err) }
+	if mode == "controller-rotation-live" {
+		// No normal exit is possible before the bounded watchdog assertion.
+		time.Sleep(30*time.Second)
+		t.Fatal("actual controller rotation did not contain live payload")
+	}
 	if mode == "controller-remote" {
 		// Keep the actual guarded child alive while the supervisor verifies
 		// the published boot-local v7 record. No ambient control descriptor.
@@ -131,14 +144,18 @@ func TestGuardedHostProfilePayload(t *testing.T) {
 }
 
 func TestKernelGuardedStrictHostProfile(t *testing.T) {
-	runKernelStrictHostProfile(t, false)
+	runKernelStrictHostProfile(t, 0)
 }
 
 func TestKernelGuardedControllerPolicy(t *testing.T) {
-	runKernelStrictHostProfile(t, true)
+	runKernelStrictHostProfile(t, 1)
 }
 
-func runKernelStrictHostProfile(t *testing.T, actualController bool) {
+func TestKernelGuardedControllerRotation(t *testing.T) {
+	runKernelStrictHostProfile(t, 2)
+}
+
+func runKernelStrictHostProfile(t *testing.T, controllerMode int) {
 	t.Helper()
 	if os.Getenv("GAVEL_RUN_KERNEL_TESTS") != "1" { t.Skip("requires authorized isolated VM") }
 	if os.Geteuid() != 0 { t.Fatal("requires root") }
@@ -348,8 +365,12 @@ func runKernelStrictHostProfile(t *testing.T, actualController bool) {
 	assertRan("composed-local");count(allow,1);count(deny,1)
 	t.Log("KERNEL PROOF: same strict local policy admits both synthetic endpoints before remote restriction")
 
-	if actualController {
+	switch controllerMode {
+	case 1:
 		proveStrictControllerKernel(t, p.Path, &baseline, root, argv, allow, deny, count)
+		return
+	case 2:
+		proveStrictControllerRotation(t, p.Path, &baseline, root, argv, allow, deny, count)
 		return
 	}
 
