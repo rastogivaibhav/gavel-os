@@ -43,6 +43,53 @@ func TestHostBPFMapABIAndTag(t *testing.T){
 	if ins[0].OpCode!=asm.LoadMem(asm.R0,asm.R1,32,asm.DWord).OpCode||ins[1].Reference()!="return"||ins[len(ins)-1].Symbol()!="return"{t.Fatal("prior LSM result must return before own decision")}
 }
 
+func TestHostBPFMapWrappedABI(t *testing.T){
+	signed:=&btf.Int{Name:"int",Size:4,Encoding:btf.Signed}
+	size:=&btf.Int{Name:"unsigned int",Size:4,Encoding:btf.Unsigned}
+	boolean:=&btf.Int{Name:"_Bool",Size:1,Encoding:btf.Bool}
+	wrap:=func(v btf.Type)btf.Type{return &btf.Typedef{Name:"fixture_alias",Type:&btf.Const{Type:v}}}
+	proto:=&btf.FuncProto{Return:wrap(signed),Params:[]btf.FuncParam{
+		{Type:wrap(signed)},
+		{Type:wrap(&btf.Pointer{Target:wrap(&btf.Union{Name:"bpf_attr"})})},
+		{Type:wrap(size)},
+		{Name:"kernel",Type:&btf.Typedef{Name:"bool",Type:boolean}},
+	}}
+	fn:=&btf.Func{Name:"bpf_lsm_bpf",Type:wrap(proto)}
+	for _,flag:=range []btf.Type{boolean,&btf.Typedef{Name:"bool",Type:boolean},wrap(boolean)}{
+		proto.Params[3].Type=flag
+		if off,err:=hostBPFMapReturnOffset(fn);err!=nil||off!=32{t.Fatalf("valid wrapped ABI: offset=%d err=%v",off,err)}
+	}
+	cycle:=&btf.Typedef{Name:"cycle"}
+	cycle.Type=cycle
+	for _,tc:=range []struct{name string; typ btf.Type}{
+		{"signed",wrap(signed)},
+		{"unsigned byte",wrap(&btf.Int{Size:1,Encoding:btf.Unsigned})},
+		{"wrong bool size",wrap(&btf.Int{Size:4,Encoding:btf.Bool})},
+		{"enum",wrap(&btf.Enum{Name:"bool",Size:1})},
+		{"pointer",wrap(&btf.Pointer{Target:boolean})},
+		{"cycle",cycle},
+		{"nil underlying",&btf.Typedef{Name:"empty"}},
+	}{
+		t.Run(tc.name,func(t *testing.T){
+			proto.Params[3].Type=tc.typ
+			if off,err:=hostBPFMapReturnOffset(fn);err==nil||off!=0||!strings.Contains(err.Error(),"kernel flag ABI"){t.Fatalf("accepted incompatible ABI: %d %v",off,err)}
+		})
+	}
+	proto.Params[3].Type=wrap(boolean)
+	for _,mutate:=range []func(*btf.FuncProto){
+		func(p *btf.FuncProto){p.Return=wrap(size)},
+		func(p *btf.FuncProto){p.Params[0].Type=wrap(size)},
+		func(p *btf.FuncProto){p.Params[1].Type=wrap(&btf.Pointer{Target:wrap(&btf.Union{Name:"foreign"})})},
+		func(p *btf.FuncProto){p.Params[2].Type=wrap(signed)},
+		func(p *btf.FuncProto){p.Params=append(p.Params,btf.FuncParam{Type:boolean})},
+	}{
+		p:=*proto
+		p.Params=append([]btf.FuncParam(nil),proto.Params...)
+		mutate(&p)
+		if off,err:=hostBPFMapReturnOffset(&btf.Func{Name:"bpf_lsm_bpf",Type:&p});err==nil||off!=0{t.Fatalf("accepted incompatible wrapped prototype: %d %v",off,err)}
+	}
+}
+
 func TestHostBPFMapAdmissionContract(t *testing.T){
 	for _,tc:=range []struct{raw string;set bool;calls int;want string}{
 		{"",false,0,""},{"",true,0,"invalid"},{"relative",true,0,"invalid"},

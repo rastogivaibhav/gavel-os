@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -28,26 +29,45 @@ const hostBPFMapHook = "bpf"
 // two known kernel ABIs, never guess the chaining-return slot.
 func hostBPFMapReturnOffset(fn *btf.Func) (int16, error) {
 	if fn == nil || fn.Name != "bpf_lsm_bpf" { return 0, fmt.Errorf("wrong BPF LSM hook") }
-	p, ok := fn.Type.(*btf.FuncProto)
-	if !ok || (len(p.Params)!=3 && len(p.Params)!=4) { return 0, fmt.Errorf("unsupported BPF hook ABI") }
+	p, ok := btf.UnderlyingType(fn.Type).(*btf.FuncProto)
+	if !ok || p==nil || (len(p.Params)!=3 && len(p.Params)!=4) { return 0, fmt.Errorf("unsupported BPF hook ABI") }
 	intType := func(t btf.Type, enc btf.IntEncoding, size uint32) bool {
-		v, ok := t.(*btf.Int)
-		return ok && v.Encoding==enc && v.Size==size
+		v, ok := btf.UnderlyingType(t).(*btf.Int)
+		return ok && v != nil && v.Encoding==enc && v.Size==size
 	}
 	if !intType(p.Return,btf.Signed,4) || !intType(p.Params[0].Type,btf.Signed,4) || !intType(p.Params[2].Type,btf.Unsigned,4) {
 		return 0, fmt.Errorf("unsupported BPF hook integer ABI")
 	}
-	ptr,ok:=p.Params[1].Type.(*btf.Pointer)
-	if !ok { return 0,fmt.Errorf("unsupported BPF hook attr ABI") }
-	u,ok:=ptr.Target.(*btf.Union)
-	if !ok || u.Name!="bpf_attr" { return 0,fmt.Errorf("unsupported BPF hook attr ABI") }
-	if len(p.Params)==4 && !intType(p.Params[3].Type,btf.Bool,1) { return 0,fmt.Errorf("unsupported BPF hook kernel flag ABI") }
+	ptr,ok:=btf.UnderlyingType(p.Params[1].Type).(*btf.Pointer)
+	if !ok || ptr==nil { return 0,fmt.Errorf("unsupported BPF hook attr ABI") }
+	u,ok:=btf.UnderlyingType(ptr.Target).(*btf.Union)
+	if !ok || u==nil || u.Name!="bpf_attr" { return 0,fmt.Errorf("unsupported BPF hook attr ABI") }
+	if len(p.Params)==4 && !intType(p.Params[3].Type,btf.Bool,1) {
+		return 0,fmt.Errorf("unsupported BPF hook kernel flag ABI: %s", describeHostBPFMapFlag(p.Params[3]))
+	}
 	return int16(8*len(p.Params)),nil
+}
+
+// Do not recursively format arbitrary BTF graphs: malformed typedef cycles
+// must remain a bounded rejection. Report the concrete wrapper and underlying
+// integer properties without guessing what an incompatible type means.
+func describeHostBPFMapFlag(param btf.FuncParam) string {
+	underlying:=btf.UnderlyingType(param.Type)
+	wrapperName:=""
+	if alias,ok:=param.Type.(*btf.Typedef);ok && alias!=nil { wrapperName=alias.Name }
+	detail:=fmt.Sprintf("param=%q wrapper=%T wrapper_name=%q underlying=%T",param.Name,param.Type,wrapperName,underlying)
+	if v,ok:=underlying.(*btf.Int);ok && v!=nil {
+		detail+=fmt.Sprintf(" integer=%q size=%d encoding=%s(%d)",v.Name,v.Size,v.Encoding,v.Encoding)
+	}
+	return detail
 }
 
 func discoverHostBPFMap() (uint32,int16,error) {
 	var offset int16
 	id,err:=discoverHostLSMTarget(hostBPFMapHook,func(fn *btf.Func)error{
+		if p,ok:=btf.UnderlyingType(fn.Type).(*btf.FuncProto);ok && p!=nil && len(p.Params)==4 {
+			log.Printf("BPF hook observed kernel flag: %s",describeHostBPFMapFlag(p.Params[3]))
+		}
 		var err error
 		offset,err=hostBPFMapReturnOffset(fn)
 		return err
