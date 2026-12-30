@@ -72,6 +72,7 @@ func admissionSlicePath(slice string)(string,error){
 // required to keep the slice and pinned policy stable through admission.
 func hostAdmissionCommand(r hostAdmissionRequest)(*exec.Cmd,error){
  if os.Geteuid()!=0{return nil,fmt.Errorf("host admission requires privileged operator")}
+ if err:=requireHostBPFMapAdmission();err!=nil{return nil,fmt.Errorf("BPF map policy prerequisite: %w",err)}
  if err:=requireHostLSMCapability();err!=nil{return nil,fmt.Errorf("BPF LSM prerequisite: %w",err)}
  if err:=r.validate();err!=nil{return nil,err}
  if err:=trustedAdmissionExecutable(r.Argv[0]);err!=nil{return nil,err}

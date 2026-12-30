@@ -93,6 +93,11 @@ func verifyHostLSMHook(fn *btf.Func) error {
 }
 
 func discoverHostLSM() (uint32, error) {
+	return discoverHostLSMTarget(hostLSMHook, verifyHostLSMHook)
+}
+
+// Common active-LSM/privilege/BTF discovery; each hook validates its ABI.
+func discoverHostLSMTarget(hook string, verify func(*btf.Func) error) (uint32, error) {
 	if !archSupportsEnforcement(runtime.GOARCH) {
 		return 0, fmt.Errorf("unsupported architecture for BPF LSM probe")
 	}
@@ -117,10 +122,10 @@ func discoverHostLSM() (uint32, error) {
 		return 0, fmt.Errorf("running kernel BTF unavailable: %w", err)
 	}
 	var fn *btf.Func
-	if err := spec.TypeByName("bpf_lsm_"+hostLSMHook, &fn); err != nil {
+	if err := spec.TypeByName("bpf_lsm_"+hook, &fn); err != nil {
 		return 0, fmt.Errorf("required BTF hook unavailable: %w", err)
 	}
-	if err := verifyHostLSMHook(fn); err != nil {
+	if err := verify(fn); err != nil {
 		return 0, err
 	}
 	id, err := spec.TypeID(fn)

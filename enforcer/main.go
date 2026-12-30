@@ -78,6 +78,19 @@ type LinuxRuntimeEvent struct {
 }
 
 func main() {
+	if len(os.Args) >= 2 && (os.Args[1] == "host-bpf-map-install" || os.Args[1] == "host-bpf-map-verify" || os.Args[1] == "host-bpf-map-remove") {
+		if len(os.Args) != 3 { log.Fatal("usage: gavel-enforcer host-bpf-map-install|host-bpf-map-verify|host-bpf-map-remove CGROUP") }
+		var evidence hostLSMEvidence
+		var err error
+		switch os.Args[1] {
+		case "host-bpf-map-install": evidence, err = installHostBPFMapPolicy(os.Args[2])
+		case "host-bpf-map-verify": evidence, err = verifyHostBPFMapPolicy(os.Args[2])
+		case "host-bpf-map-remove": err = removeHostBPFMapPolicy(os.Args[2])
+		}
+		if err != nil { log.Fatalf("BPF MAP POLICY NOT CONFIRMED: %v", err) }
+		log.Printf("BPF MAP POLICY %s exact_leaf=%s program=%d link=%d", os.Args[1], os.Args[2], evidence.Program, evidence.Link)
+		return
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "host-lsm-preflight" {
 		if len(os.Args) != 2 { log.Fatal("usage: gavel-enforcer host-lsm-preflight") }
 		evidence, err := probeHostLSMCapability()
@@ -172,6 +185,9 @@ func main() {
 			log.Fatalf("SECURITY BLOCKER: orphan recovery incomplete: %v", err)
 		}
 		return
+	}
+	if _, set := os.LookupEnv(hostBPFMapScopeEnv); set {
+		log.Fatal("SECURITY BLOCKER: exact-leaf BPF map policy is not daemon admission")
 	}
 	if _, set := os.LookupEnv(hostLSMCapabilityEnv); set {
 		log.Fatal("SECURITY BLOCKER: BPF LSM capability contract requires guarded run/restart or host-admit; daemon is not workload admission")

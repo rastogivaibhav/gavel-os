@@ -44,6 +44,9 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("guarded runner requires a privileged supervisor in an isolated cgroup-v2 host")
 	}
+	if err := requireHostBPFMapAdmission(); err != nil {
+		return fmt.Errorf("SECURITY BLOCKER: BPF map policy prerequisite: %w", err)
+	}
 	// Explicit capability contract is independent of the existing cgroup
 	// policy; refusal precedes leases, policy acquisition and child creation.
 	if err := requireHostLSMCapability(); err != nil {

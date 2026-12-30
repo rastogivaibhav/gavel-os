@@ -46,6 +46,7 @@ CASES = {
     "TestKernelGuardedControllerPolicy": 90,
     "TestKernelGuardedControllerRotation": 100,
     "TestKernelHostLSMCapability": 40,
+    "TestKernelHostBPFMapPolicy": 60,
     "TestKernelGuardedResourceBudgets": 90,
     "TestKernelGuardedStorageBudget": 90,
     "TestKernelAggregateParentAdmission": 45,
