@@ -77,12 +77,16 @@ func hostAdmissionCommand(r hostAdmissionRequest)(*exec.Cmd,error){
  if err:=r.validate();err!=nil{return nil,err}
  if err:=trustedAdmissionExecutable(r.Argv[0]);err!=nil{return nil,err}
  cg,err:=admissionSlicePath(r.Slice);if err!=nil{return nil,err}
+ baseline:=hostBaselinePolicy{Parent:cg,Device:r.Device,Sysctl:r.Sysctl}
+ mandatory,err:=captureHostComposite(cg,&baseline);if err!=nil{return nil,fmt.Errorf("mandatory host protection: %w",err)}
  subtree,err:=hostBPFSubtreeAdmission(cg);if err!=nil{return nil,fmt.Errorf("BPF subtree prerequisite: %w",err)}
  perf,err:=hostPerfAdmission(cg);if err!=nil{return nil,fmt.Errorf("perf policy prerequisite: %w",err)}
  userns,err:=hostUserNSAdmission(cg);if err!=nil{return nil,fmt.Errorf("user namespace policy prerequisite: %w",err)}
  setns,err:=hostSetnsAdmission(cg);if err!=nil{return nil,fmt.Errorf("setns policy prerequisite: %w",err)}
- baseline:=hostBaselinePolicy{Parent:cg,Device:r.Device,Sysctl:r.Sysctl}
  if err:=baseline.verify(cg);err!=nil{return nil,err}
+ if mandatory!=nil{
+  if err:=mandatory.verify(cg,nil,subtree,perf,userns,setns);err!=nil{return nil,fmt.Errorf("mandatory host protection: %w",err)}
+ }
  args:=[]string{"--quiet","--wait","--collect","--expand-environment=no","--service-type=exec","--slice="+r.Slice,
   "--property=User="+strconv.FormatUint(uint64(r.UID),10),
   "--property=Group="+strconv.FormatUint(uint64(r.GID),10),
@@ -117,6 +121,10 @@ func hostAdmissionCommand(r hostAdmissionRequest)(*exec.Cmd,error){
  if setns!=nil{
   current,err:=admissionSlicePath(r.Slice);if err!=nil{return nil,err}
   if err:=setns.verifyPlacement(current,nil);err!=nil{return nil,fmt.Errorf("setns policy prerequisite: %w",err)}
+ }
+ if mandatory!=nil{
+  current,err:=admissionSlicePath(r.Slice);if err!=nil{return nil,err}
+  if err:=mandatory.verify(current,nil,subtree,perf,userns,setns);err!=nil{return nil,fmt.Errorf("mandatory host protection: %w",err)}
  }
  return exec.Command("/usr/bin/systemd-run",args...),nil
 }

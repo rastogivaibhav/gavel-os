@@ -70,6 +70,7 @@ CASES = {
     "TestKernelHostBlockDevicePolicy": 30,
     "TestKernelHostSysctlPolicy": 30,
     "TestKernelHostServiceAdmission": 70,
+    "TestKernelHostCompositePlacement": 120,
 }
 # Subprocess entry points, not standalone assertions. Their parent tests invoke them.
 HELPERS = {

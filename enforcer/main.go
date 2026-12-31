@@ -238,6 +238,7 @@ func main() {
 		}
 		return
 	}
+	if _,set:=os.LookupEnv(hostCompositeScopeEnv);set{log.Fatal("SECURITY BLOCKER: mandatory host protection is not daemon admission")}
 	if _,set:=os.LookupEnv(hostSetnsScopeEnv);set{log.Fatal("SECURITY BLOCKER: setns contract is not daemon admission")}
 	if _, set := os.LookupEnv(hostUserNSScopeEnv); set {
 		log.Fatal("SECURITY BLOCKER: user namespace policy contract is not daemon admission")

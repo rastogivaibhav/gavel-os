@@ -4,6 +4,7 @@ package main
 
 import (
  "errors"
+ "encoding/json"
  "fmt"
  "io"
  "os"
@@ -152,7 +153,12 @@ func TestHostAdmissionProbe(t *testing.T){
  if err:=os.WriteFile(proof,cg,0600);err!=nil{t.Fatal(err)}
 }
 
-func TestKernelHostServiceAdmission(t *testing.T){
+func TestKernelHostServiceAdmission(t *testing.T){runHostServiceAdmissionFixture(t,false)}
+
+func TestKernelHostCompositePlacement(t *testing.T){runHostServiceAdmissionFixture(t,true)}
+
+func runHostServiceAdmissionFixture(t *testing.T,composite bool){
+ t.Helper()
  if os.Getenv("GAVEL_RUN_KERNEL_TESTS")!="1"{t.Skip("authorized disposable VM only")}
  if os.Geteuid()!=0{t.Fatal("requires root")}
  if err:=rlimit.RemoveMemlock();err!=nil{t.Fatal(err)}
@@ -215,7 +221,18 @@ func TestKernelHostServiceAdmission(t *testing.T){
  }
  control("allow",false);control("fd-control",true)
  r:=hostAdmissionRequest{Slice:slice,UID:421375,GID:421375,Device:hostDeviceRule{2,1,5},Sysctl:"kernel/hostname",Argv:argv("deny")}
+ var guarded func(string)
+ var baselineRaw string
+ if composite{
+  guarded=prepareGuardedDevicePrecedenceFixture(t,cg,exe)
+  baseline:=hostBaselinePolicy{Parent:cg,Device:r.Device,Sysctl:r.Sysctl}
+  raw,err:=json.Marshal(baseline);if err!=nil{t.Fatal(err)};baselineRaw=string(raw)
+  t.Setenv(hostCompositeScopeEnv,hostCompositeRequired)
+  t.Setenv(guardedHostBaselineEnv,baselineRaw)
+  for _,name:=range hostCompositeComponents{t.Setenv(name,cg)}
+ }
  if _,err:=hostAdmissionCommand(r);err==nil{t.Fatal("admitted without required policy")}
+ if composite{guarded("refuse:required subtree policy")}
  if err:=installHostDeviceRule(cg,r.Device);err!=nil{t.Fatal(err)}
  pins,_,err:=hostDevicePins(cg,r.Device);if err!=nil{t.Fatal(err)}
  defer func(){for _,name:=range []string{"link","events","lost"}{if err:=os.Remove(filepath.Join(pins,name));err!=nil{t.Error(err)}};if err:=os.Remove(pins);err!=nil{t.Error(err)}}()
@@ -242,11 +259,12 @@ func TestKernelHostServiceAdmission(t *testing.T){
  // subtree prerequisite, not merely construct an unverified command.
  t.Setenv(hostBPFSubtreeScopeEnv,cg)
  if _,err:=hostAdmissionCommand(r);err==nil||!strings.Contains(err.Error(),"BPF subtree prerequisite"){t.Fatalf("missing subtree policy admitted: %v",err)}
+ if composite{guarded("refuse:required subtree policy")}
  if _,err:=installHostBPFSubtreePolicy(direct);err!=nil{t.Fatal(err)}
  wrongRemoved:=false
  defer func(){if !wrongRemoved{if err:=removeHostBPFSubtreePolicy(direct);err!=nil{t.Error(err)}}}()
  t.Setenv(hostBPFSubtreeScopeEnv,direct)
- if _,err:=hostAdmissionCommand(r);err==nil||!strings.Contains(err.Error(),"outside protected subtree"){t.Fatalf("insufficient descendant policy admitted: %v",err)}
+ if _,err:=hostAdmissionCommand(r);err==nil||(!composite&&!strings.Contains(err.Error(),"outside protected subtree"))||(composite&&!strings.Contains(err.Error(),"mandatory host protection")){t.Fatalf("insufficient descendant policy admitted: %v",err)}
  if err:=removeHostBPFSubtreePolicy(direct);err!=nil{t.Fatal(err)}
  wrongRemoved=true
  t.Setenv(hostBPFSubtreeScopeEnv,cg)
@@ -254,16 +272,58 @@ func TestKernelHostServiceAdmission(t *testing.T){
  defer func(){if err:=removeHostBPFSubtreePolicy(cg);err!=nil{t.Error(err)}}()
  t.Setenv(hostPerfScopeEnv,cg)
  if _,err:=hostAdmissionCommand(r);err==nil||!strings.Contains(err.Error(),"perf policy prerequisite"){t.Fatalf("missing perf policy admitted: %v",err)}
+ if composite{guarded("refuse:required perf policy")}
  if _,err:=installHostPerfPolicy(cg);err!=nil{t.Fatal(err)}
  defer func(){if err:=removeHostPerfPolicy(cg);err!=nil{t.Error(err)}}()
  t.Setenv(hostUserNSScopeEnv,cg)
  if _,err:=hostAdmissionCommand(r);err==nil||!strings.Contains(err.Error(),"user namespace policy prerequisite"){t.Fatalf("missing user namespace policy admitted: %v",err)}
+ if composite{guarded("refuse:required user namespace policy")}
  if _,err:=installHostUserNSPolicy(cg);err!=nil{t.Fatal(err)}
  defer func(){if err:=removeHostUserNSPolicy(cg);err!=nil{t.Error(err)}}()
  t.Setenv(hostSetnsScopeEnv,cg)
  if _,err:=hostAdmissionCommand(r);err==nil||!strings.Contains(err.Error(),"setns policy prerequisite"){t.Fatalf("missing setns policy admitted: %v",err)}
+ if composite{guarded("refuse:required setns policy")}
  if _,err:=installHostSetnsPolicy(cg);err!=nil{t.Fatal(err)}
  defer func(){if err:=removeHostSetnsPolicy(cg);err!=nil{t.Error(err)}}()
+ if composite{
+  // All components now installed. Missing, wrong or downgraded contracts
+  // must refuse before either actual launcher can execute a payload.
+  refuse:=func(reason string){
+   t.Helper()
+   if cmd,err:=hostAdmissionCommand(r);err==nil||cmd!=nil||!strings.Contains(err.Error(),reason){t.Fatalf("service must refuse %s: %v",reason,err)}
+   if _,err:=os.Lstat(proof);!os.IsNotExist(err){t.Fatalf("unexpected service payload: %v",err)}
+   guarded("refuse:"+reason)
+  }
+  t.Setenv(hostCompositeScopeEnv,"");refuse("mandatory host protection mode")
+  t.Setenv(hostCompositeScopeEnv,hostCompositeRequired)
+  for _,name:=range hostCompositeComponents{
+   t.Setenv(name,"");if err:=os.Unsetenv(name);err!=nil{t.Fatal(err)}
+   refuse(name)
+   t.Setenv(name,direct);refuse(name)
+   t.Setenv(name,cg)
+  }
+  t.Setenv(guardedHostBaselineEnv,"");if err:=os.Unsetenv(guardedHostBaselineEnv);err!=nil{t.Fatal(err)}
+  refuse("requires device/sysctl baseline")
+  t.Setenv(guardedHostBaselineEnv,baselineRaw)
+  wrong:=hostBaselinePolicy{Parent:cg,Device:hostDeviceRule{2,1,3},Sysctl:r.Sysctl}
+  b,err:=json.Marshal(wrong);if err!=nil{t.Fatal(err)}
+  t.Setenv(guardedHostBaselineEnv,string(b))
+  if cmd,err:=hostAdmissionCommand(r);err==nil||cmd!=nil||!strings.Contains(err.Error(),"differs from service request"){t.Fatalf("incorrect service contract: %v",err)}
+  guarded("refuse:required device policy")
+  wrong=hostBaselinePolicy{Parent:cg,Device:r.Device,Sysctl:"kernel/domainname"}
+  b,err=json.Marshal(wrong);if err!=nil{t.Fatal(err)}
+  t.Setenv(guardedHostBaselineEnv,string(b))
+  if cmd,err:=hostAdmissionCommand(r);err==nil||cmd!=nil||!strings.Contains(err.Error(),"differs from service request"){t.Fatalf("incorrect service sysctl contract: %v",err)}
+  guarded("refuse:required sysctl policy")
+  t.Setenv(guardedHostBaselineEnv,baselineRaw)
+  t.Setenv("GAVEL_CGROUP_PATH",direct)
+  guarded("refuse:parent mismatch")
+  t.Setenv("GAVEL_CGROUP_PATH",cg)
+  // Actual guarded payload validates birth and device effects, not just
+  // generated command. Actual service fixture below observes all controls.
+  guarded("denied")
+  t.Log("KERNEL PROOF: composite guarded and service admission reject missing/wrong components and exact-parent mismatch")
+ }
  cmd,err:=hostAdmissionCommand(r);if err!=nil{t.Fatal(err)}
  // Even a descriptor supplied to the systemd-run client must not reach
  // the independent service-manager-created workload.
@@ -274,6 +334,37 @@ func TestKernelHostServiceAdmission(t *testing.T){
  if _,err:=verifyHostPerfPolicy(cg);err!=nil{t.Fatal(err)}
  if _,err:=verifyHostUserNSPolicy(cg);err!=nil{t.Fatal(err)}
  if _,err:=verifyHostSetnsPolicy(cg);err!=nil{t.Fatal(err)}
+ if composite{
+  // Independent root probes born directly inside the protected hierarchy,
+  // with matching outside controls. Prior test cases prove namespace
+  // switching/creation effects; here verify all simultaneous live links,
+  // and independently exercise map/perf and device/sysctl effects.
+  for _,kind:=range []string{"bpf","perf"}{
+   name,fixture:="TestHostBPFMapCreateProbe","gavel-bpf-map-fixture"
+   if kind=="perf"{name,fixture="TestHostPerfOpenProbe","gavel-perf-fixture"}
+   // A systemd slice can have enabled subtree controllers and is not
+   // necessarily a valid task leaf. Exercise the independently born child.
+   for _,c:=range []string{direct}{
+    f,err:=os.Open(c);if err!=nil{t.Fatal(err)}
+    p:=exec.Command(exe,"-test.run=^"+name+"$","-test.v","--",fixture,c,"deny")
+    p.Env=[]string{"PATH=/usr/bin:/bin","LANG=C"}
+    p.SysProcAttr=&syscall.SysProcAttr{UseCgroupFD:true,CgroupFD:int(f.Fd())}
+    out,err:=p.CombinedOutput();f.Close()
+    if err!=nil||!strings.Contains(string(out),"PASS: "+name)||!strings.Contains(string(out),fmt.Sprintf("capeff=%x result=deny",readEffectiveCapabilityMask())){t.Fatalf("composite independent %s: %v %s",kind,err,out)}
+    t.Log(string(out))
+   }
+   // Use a sibling of the dedicated slice, never an assumed unprotected child.
+   outside,err:=os.MkdirTemp("/sys/fs/cgroup","gavel-composite-outside-");if err!=nil{t.Fatal(err)}
+   f,err:=os.Open(outside);if err!=nil{os.Remove(outside);t.Fatal(err)}
+   p:=exec.Command(exe,"-test.run=^"+name+"$","-test.v","--",fixture,outside,"allow")
+   p.Env=[]string{"PATH=/usr/bin:/bin","LANG=C"}
+   p.SysProcAttr=&syscall.SysProcAttr{UseCgroupFD:true,CgroupFD:int(f.Fd())}
+   out,err:=p.CombinedOutput();f.Close();cleanup:=os.Remove(outside)
+   if err!=nil||cleanup!=nil||!strings.Contains(string(out),"PASS: "+name)||!strings.Contains(string(out),fmt.Sprintf("capeff=%x result=allow",readEffectiveCapabilityMask())){t.Fatalf("composite outside %s: %v %v %s",kind,err,cleanup,out)}
+   t.Log(string(out))
+  }
+  t.Log("KERNEL PROOF: composite actual guarded child and systemd service placement, live six-component protection, independent map/perf denies and sibling positive controls")
+ }
  t.Log("KERNEL PROOF: actual service admitted with both verified setns hooks; existing seccomp remains independent")
  t.Log("KERNEL PROOF: actual systemd service admitted with verified user namespace subtree; independent service restrictions remain active")
  t.Log("KERNEL PROOF: actual systemd admission refused missing perf policy and ran inside verified perf subtree; existing seccomp remains independent")

@@ -44,6 +44,8 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("guarded runner requires a privileged supervisor in an isolated cgroup-v2 host")
 	}
+	mandatory,err:=guardedHostComposite()
+	if err!=nil{return fmt.Errorf("SECURITY BLOCKER: mandatory host protection: %w",err)}
 	if err := requireHostBPFMapAdmission(); err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: BPF map policy prerequisite: %w", err)
 	}
@@ -56,6 +58,9 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	if err != nil { return fmt.Errorf("SECURITY BLOCKER: user namespace policy prerequisite: %w",err) }
 	setns,err:=guardedHostSetnsAdmission()
 	if err!=nil{return fmt.Errorf("SECURITY BLOCKER: setns policy prerequisite: %w",err)}
+	if mandatory!=nil{
+		if err:=mandatory.verify(mandatory.baseline.Parent,nil,subtree,perf,userns,setns);err!=nil{return fmt.Errorf("SECURITY BLOCKER: mandatory host protection: %w",err)}
+	}
 	// Explicit capability contract is independent of the existing cgroup
 	// policy; refusal precedes leases, policy acquisition and child creation.
 	if err := requireHostLSMCapability(); err != nil {
@@ -72,6 +77,7 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	baseline,err:=guardedHostBaselineFromEnv()
 	if err!=nil{return fmt.Errorf("SECURITY BLOCKER: host baseline contract: %w",err)}
 	if composed!=nil&&baseline==nil{return fmt.Errorf("SECURITY BLOCKER: composed admission requires mandatory host baseline")}
+	if mandatory!=nil&&(baseline==nil||*baseline!=mandatory.baseline){return fmt.Errorf("SECURITY BLOCKER: mandatory host protection baseline changed")}
 	aggregate, err := aggregateParentFromEnv(strict)
 	if err != nil { return fmt.Errorf("SECURITY BLOCKER: aggregate parent contract: %w",err) }
 	budget, err := guardedResourceBudgetFromEnv(strict)
@@ -405,6 +411,9 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	if setns!=nil{
 		if err:=setns.verifyPlacement(preflight.CgroupPath,cgfd);err!=nil{return fmt.Errorf("SECURITY BLOCKER: pre-spawn setns policy prerequisite: %w",err)}
 	}
+	if mandatory!=nil{
+		if err:=mandatory.verify(preflight.CgroupPath,cgfd,subtree,perf,userns,setns);err!=nil{return fmt.Errorf("SECURITY BLOCKER: pre-spawn mandatory host protection: %w",err)}
+	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: protected process could not be spawned inside cgroup: %w", err)
 	}
@@ -506,6 +515,7 @@ func guardedWorkloadEnvironment(env []string) []string {
 			strings.HasPrefix(entry, "LOCPATH=") ||
 			strings.HasPrefix(entry, "NLSPATH=") ||
 			strings.HasPrefix(entry, "TZDIR=") ||
+			strings.HasPrefix(entry, hostCompositeScopeEnv+"=") ||
 			strings.HasPrefix(entry, hostSetnsScopeEnv+"=") ||
 			strings.HasPrefix(entry, hostUserNSScopeEnv+"=") ||
 			strings.HasPrefix(entry, hostPerfScopeEnv+"=") ||
