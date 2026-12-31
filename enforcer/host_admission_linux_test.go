@@ -256,6 +256,10 @@ func TestKernelHostServiceAdmission(t *testing.T){
  if _,err:=hostAdmissionCommand(r);err==nil||!strings.Contains(err.Error(),"perf policy prerequisite"){t.Fatalf("missing perf policy admitted: %v",err)}
  if _,err:=installHostPerfPolicy(cg);err!=nil{t.Fatal(err)}
  defer func(){if err:=removeHostPerfPolicy(cg);err!=nil{t.Error(err)}}()
+ t.Setenv(hostUserNSScopeEnv,cg)
+ if _,err:=hostAdmissionCommand(r);err==nil||!strings.Contains(err.Error(),"user namespace policy prerequisite"){t.Fatalf("missing user namespace policy admitted: %v",err)}
+ if _,err:=installHostUserNSPolicy(cg);err!=nil{t.Fatal(err)}
+ defer func(){if err:=removeHostUserNSPolicy(cg);err!=nil{t.Error(err)}}()
  cmd,err:=hostAdmissionCommand(r);if err!=nil{t.Fatal(err)}
  // Even a descriptor supplied to the systemd-run client must not reach
  // the independent service-manager-created workload.
@@ -264,6 +268,8 @@ func TestKernelHostServiceAdmission(t *testing.T){
  raw,err:=os.ReadFile(proof);if err!=nil||!strings.HasPrefix(string(raw),"0::/"+slice+"/"){t.Fatalf("no protected hierarchy proof: %q %v",raw,err)}
  if _,err:=verifyHostBPFSubtreePolicy(cg);err!=nil{t.Fatal(err)}
  if _,err:=verifyHostPerfPolicy(cg);err!=nil{t.Fatal(err)}
+ if _,err:=verifyHostUserNSPolicy(cg);err!=nil{t.Fatal(err)}
+ t.Log("KERNEL PROOF: actual systemd service admitted with verified user namespace subtree; independent service restrictions remain active")
  t.Log("KERNEL PROOF: actual systemd admission refused missing perf policy and ran inside verified perf subtree; existing seccomp remains independent")
  t.Log("KERNEL PROOF: actual systemd service launched inside verified BPF subtree; missing and insufficient scope refused; LSM policy remained installed (service syscall denial also enforced by existing seccomp)")
  t.Log("KERNEL PROOF: independent systemd admission refused missing policies; BPF/perf/unshare/setns blocked by seccomp, device/sysctl denied, device/sysctl aliases denied, no inherited caller file/device descriptors, workload born in protected slice")

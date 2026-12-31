@@ -79,6 +79,7 @@ func hostAdmissionCommand(r hostAdmissionRequest)(*exec.Cmd,error){
  cg,err:=admissionSlicePath(r.Slice);if err!=nil{return nil,err}
  subtree,err:=hostBPFSubtreeAdmission(cg);if err!=nil{return nil,fmt.Errorf("BPF subtree prerequisite: %w",err)}
  perf,err:=hostPerfAdmission(cg);if err!=nil{return nil,fmt.Errorf("perf policy prerequisite: %w",err)}
+ userns,err:=hostUserNSAdmission(cg);if err!=nil{return nil,fmt.Errorf("user namespace policy prerequisite: %w",err)}
  baseline:=hostBaselinePolicy{Parent:cg,Device:r.Device,Sysctl:r.Sysctl}
  if err:=baseline.verify(cg);err!=nil{return nil,err}
  args:=[]string{"--quiet","--wait","--collect","--expand-environment=no","--service-type=exec","--slice="+r.Slice,
@@ -107,6 +108,10 @@ func hostAdmissionCommand(r hostAdmissionRequest)(*exec.Cmd,error){
  if perf!=nil{
   current,err:=admissionSlicePath(r.Slice);if err!=nil{return nil,err}
   if err:=perf.verifyPlacementWith(current,nil,verifyHostPerfPolicy);err!=nil{return nil,fmt.Errorf("perf policy prerequisite: %w",err)}
+ }
+ if userns!=nil{
+  current,err:=admissionSlicePath(r.Slice);if err!=nil{return nil,err}
+  if err:=userns.verifyPlacementWith(current,nil,verifyHostUserNSPolicy);err!=nil{return nil,fmt.Errorf("user namespace policy prerequisite: %w",err)}
  }
  return exec.Command("/usr/bin/systemd-run",args...),nil
 }

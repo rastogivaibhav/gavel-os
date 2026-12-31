@@ -78,6 +78,19 @@ type LinuxRuntimeEvent struct {
 }
 
 func main() {
+	if len(os.Args) >= 2 && (os.Args[1] == "host-userns-install" || os.Args[1] == "host-userns-verify" || os.Args[1] == "host-userns-remove") {
+		if len(os.Args)!=3{log.Fatal("usage: gavel-enforcer host-userns-install|host-userns-verify|host-userns-remove CGROUP")}
+		var evidence hostLSMEvidence
+		var err error
+		switch os.Args[1]{
+		case "host-userns-install": evidence,err=installHostUserNSPolicy(os.Args[2])
+		case "host-userns-verify": evidence,err=verifyHostUserNSPolicy(os.Args[2])
+		case "host-userns-remove": err=removeHostUserNSPolicy(os.Args[2])
+		}
+		if err!=nil{log.Fatalf("USER NAMESPACE POLICY NOT CONFIRMED: %v",err)}
+		log.Printf("USER NAMESPACE POLICY %s scope=%s program=%d link=%d",os.Args[1],os.Args[2],evidence.Program,evidence.Link)
+		return
+	}
 	if len(os.Args) >= 2 && (os.Args[1] == "host-perf-install" || os.Args[1] == "host-perf-verify" || os.Args[1] == "host-perf-remove") {
 		if len(os.Args) != 3 { log.Fatal("usage: gavel-enforcer host-perf-install|host-perf-verify|host-perf-remove CGROUP") }
 		var evidence hostLSMEvidence
@@ -211,6 +224,9 @@ func main() {
 			log.Fatalf("SECURITY BLOCKER: orphan recovery incomplete: %v", err)
 		}
 		return
+	}
+	if _, set := os.LookupEnv(hostUserNSScopeEnv); set {
+		log.Fatal("SECURITY BLOCKER: user namespace policy contract is not daemon admission")
 	}
 	if _, set := os.LookupEnv(hostPerfScopeEnv); set {
 		log.Fatal("SECURITY BLOCKER: perf policy contract is not daemon admission")
