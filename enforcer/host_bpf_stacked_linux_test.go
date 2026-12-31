@@ -215,7 +215,10 @@ func TestKernelHostBPFStackedPrecedence(t *testing.T) {
 				if got:=probe(cg);got!=want{t.Fatalf("scope=%s expected errno=%d got=%d",cg,want,got)}
 			}
 			// The independent policy records the exact incoming return. Reset
-			// the entry before every operation to reject stale observations.
+			// the entry before every operation. A retained sentinel is NOT a
+			// recorded decision. The coexistence assertion alone may accept it
+			// with an exact earlier denial and fresh independent-only controls:
+			// Linux modify-return trampolines can short-circuit after denial.
 			observed:=func(s *stackedIndependentPolicy,cg string,key uint32)(unix.Errno,int32){
 				t.Helper()
 				if err:=s.verify();err!=nil{t.Fatal(err)}
@@ -223,8 +226,11 @@ func TestKernelHostBPFStackedPrecedence(t *testing.T) {
 				got:=probe(cg)
 				var prior int32
 				if err:=s.observation.Lookup(key,&prior);err!=nil{t.Fatal(err)}
-				if prior==stackedProbeSentinel{t.Fatal("independent LSM hook did not record fresh incoming decision")}
-				t.Logf("KERNEL PROOF: independent link=%d scope=%s incoming=%d final_errno=%d",s.evidence.Link,cg,prior,got)
+				if prior==stackedProbeSentinel{
+					t.Logf("KERNEL PROOF: independent link=%d scope=%s no fresh observation final_errno=%d",s.evidence.Link,cg,got)
+				}else{
+					t.Logf("KERNEL PROOF: independent link=%d scope=%s incoming=%d final_errno=%d",s.evidence.Link,cg,prior,got)
+				}
 				return got,prior
 			}
 			expectObserved:=func(s *stackedIndependentPolicy,cg string,key uint32,want unix.Errno,wantPrior int32){
@@ -277,7 +283,7 @@ func TestKernelHostBPFStackedPrecedence(t *testing.T) {
 				expect(overlap,unix.EUCLEAN);expect(independent,0);expect(clear,0)
 				if gavelOnly!=""{expect(gavelOnly,unix.EUCLEAN)}
 			}
-			coexist:=func(s *stackedIndependentPolicy,sequence string)int32{
+			coexist:=func(s *stackedIndependentPolicy,sequence string)string{
 				t.Helper()
 				verifyGavel()
 				if err:=s.verify();err!=nil{t.Fatal(err)}
@@ -285,14 +291,25 @@ func TestKernelHostBPFStackedPrecedence(t *testing.T) {
 					t.Fatal("expected distinct attached programs at same LSM target")
 				}
 				got,prior:=observed(s,overlap,0)
+				var order string
 				switch prior {
 				case 0:
-					// Independent ran first. Gavel must preserve its EACCES,
-					// even where Gavel alone would return EUCLEAN.
+					// The independent hook ran and returned EACCES. Gavel
+					// must not change that observable denial, whether the
+					// kernel short-circuits or runs the later hook.
 					if got!=unix.EACCES{t.Fatalf("Gavel overrode prior independent denial: errno=%d",got)}
+					order="independent-first"
 				case -int32(unix.EUCLEAN):
-					// Gavel ran first; independent preserves its decision.
 					if got!=unix.EUCLEAN{t.Fatalf("prior Gavel denial overwritten: errno=%d",got)}
+					order="gavel-first-chained"
+				case stackedProbeSentinel:
+					// Linux v7.0 x86 invoke_bpf_mod_ret branches to fexit
+					// on a nonzero return. No later observation is expected
+					// after Gavel denies. Require its exact distinct errno;
+					// the independent-only probe below MUST record fresh 0
+					// and return EACCES, with both identities still live.
+					if got!=unix.EUCLEAN{t.Fatalf("unobserved hook without exact earlier Gavel denial: errno=%d",got)}
+					order="gavel-first-short-circuit"
 				default:
 					t.Fatalf("unexpected prior decision in overlap: %d",prior)
 				}
@@ -301,8 +318,8 @@ func TestKernelHostBPFStackedPrecedence(t *testing.T) {
 				if gavelOnly!=""{expect(gavelOnly,unix.EUCLEAN)}
 				verifyGavel()
 				if err:=s.verify();err!=nil{t.Fatal(err)}
-				t.Logf("KERNEL PROOF: mode=%s attachment_sequence=%s independent_link=%d gavel_link=%d observed_prior=%d final_errno=%d",mode,sequence,s.evidence.Link,gavel.Link,prior,got)
-				return prior
+				t.Logf("KERNEL PROOF: mode=%s attachment_sequence=%s independent_link=%d gavel_link=%d effective_order=%s observation_present=%t final_errno=%d",mode,sequence,s.evidence.Link,gavel.Link,order,prior!=stackedProbeSentinel,got)
+				return order
 			}
 
 			allAllowed()
@@ -319,12 +336,16 @@ func TestKernelHostBPFStackedPrecedence(t *testing.T) {
 			gavelAlone()
 			s=startStackedIndependent(t,overlap,independent)
 			second:=coexist(s,"gavel-then-independent")
-			if first==second{t.Fatalf("attachment sequences did not establish both runtime orders: %d %d",first,second)}
+			// Different Gavel-first subtypes alone do not prove both
+			// effective orders. Require a real independent-first denial.
+			if (first=="independent-first")==(second=="independent-first"){
+				t.Fatalf("attachment sequences did not establish both effective denial orders: %s %s",first,second)
+			}
 			if err:=s.close();err!=nil{t.Fatal(err)}
 			gavelAlone()
 			stopGavel()
 			allAllowed()
-			t.Logf("KERNEL PROOF: %s both actual execution orders observed; prior denial preserved; independent and Gavel policies retained distinct identities; owned removal restored permitted operations",mode)
+			t.Logf("KERNEL PROOF: %s both effective denial orders established; first denial retained (kernel short-circuit or chaining); independent and Gavel policies retained distinct identities; owned removal restored permitted operations",mode)
 		})
 	}
 }
