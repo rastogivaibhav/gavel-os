@@ -47,6 +47,7 @@ CASES = {
     "TestKernelGuardedControllerRotation": 100,
     "TestKernelHostLSMCapability": 40,
     "TestKernelHostBPFMapPolicy": 60,
+    "TestKernelHostBPFSubtreePolicy": 90,
     "TestKernelGuardedResourceBudgets": 90,
     "TestKernelGuardedStorageBudget": 90,
     "TestKernelAggregateParentAdmission": 45,
@@ -64,7 +65,7 @@ CASES = {
     "TestKernelHostDevicePolicyDenial": 30,
     "TestKernelHostBlockDevicePolicy": 30,
     "TestKernelHostSysctlPolicy": 30,
-    "TestKernelHostServiceAdmission": 45,
+    "TestKernelHostServiceAdmission": 70,
 }
 # Subprocess entry points, not standalone assertions. Their parent tests invoke them.
 HELPERS = {

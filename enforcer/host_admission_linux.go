@@ -77,6 +77,7 @@ func hostAdmissionCommand(r hostAdmissionRequest)(*exec.Cmd,error){
  if err:=r.validate();err!=nil{return nil,err}
  if err:=trustedAdmissionExecutable(r.Argv[0]);err!=nil{return nil,err}
  cg,err:=admissionSlicePath(r.Slice);if err!=nil{return nil,err}
+ subtree,err:=hostBPFSubtreeAdmission(cg);if err!=nil{return nil,fmt.Errorf("BPF subtree prerequisite: %w",err)}
  baseline:=hostBaselinePolicy{Parent:cg,Device:r.Device,Sysctl:r.Sysctl}
  if err:=baseline.verify(cg);err!=nil{return nil,err}
  args:=[]string{"--quiet","--wait","--collect","--expand-environment=no","--service-type=exec","--slice="+r.Slice,
@@ -96,6 +97,12 @@ func hostAdmissionCommand(r hostAdmissionRequest)(*exec.Cmd,error){
   "--property=WorkingDirectory=/",
   "--"}
  args=append(args,r.Argv...)
+ if subtree!=nil{
+  // Trusted systemd creates the service cgroup under this exact slice;
+  // revalidate the selected slice and immutable pin before returning.
+  current,err:=admissionSlicePath(r.Slice);if err!=nil{return nil,err}
+  if err:=subtree.verifyPlacement(current,nil);err!=nil{return nil,fmt.Errorf("BPF subtree prerequisite: %w",err)}
+ }
  return exec.Command("/usr/bin/systemd-run",args...),nil
 }
 

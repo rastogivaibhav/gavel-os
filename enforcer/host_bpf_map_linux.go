@@ -132,6 +132,10 @@ func verifyHostBPFMapTag(scope uint64,offset int16,tag string)error{
 }
 
 func verifyHostBPFMapLink(l link.Link,scope uint64,target uint32,offset int16)(hostLSMEvidence,error){
+	return verifyHostBPFLinkTag(l,target,func(tag string)error{return verifyHostBPFMapTag(scope,offset,tag)})
+}
+
+func verifyHostBPFLinkTag(l link.Link,target uint32,verifyTag func(string)error)(hostLSMEvidence,error){
 	li,err:=l.Info();if err!=nil{return hostLSMEvidence{},err}
 	trace:=li.Tracing()
 	if li.Type!=link.TracingType||li.ID==0||li.Program==0||trace==nil||ebpf.AttachType(trace.AttachType)!=ebpf.AttachLSMMac||uint32(trace.TargetBtfId)!=target{
@@ -142,7 +146,7 @@ func verifyHostBPFMapLink(l link.Link,scope uint64,target uint32,offset int16)(h
 	pi,err:=p.Info();if err!=nil{return hostLSMEvidence{},err}
 	pid,ok:=pi.ID()
 	if !ok||pid!=li.Program||pi.Type!=ebpf.LSM{return hostLSMEvidence{},fmt.Errorf("BPF map program identity mismatch")}
-	if err:=verifyHostBPFMapTag(scope,offset,pi.Tag);err!=nil{return hostLSMEvidence{},err}
+	if err:=verifyTag(pi.Tag);err!=nil{return hostLSMEvidence{},err}
 	return hostLSMEvidence{Target:target,Program:pid,Link:li.ID},nil
 }
 

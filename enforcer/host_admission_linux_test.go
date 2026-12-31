@@ -238,11 +238,27 @@ func TestKernelHostServiceAdmission(t *testing.T){
  if err!=nil||strings.TrimSpace(string(directProof))!="0::/"+slice+"/"+filepath.Base(direct){t.Fatalf("direct hierarchy proof: %q %v",directProof,err)}
  if err:=os.Remove(proof);err!=nil{t.Fatal(err)}
  t.Log("KERNEL PROOF: direct unregistered clone inherited device/sysctl denial without systemd admission")
+ // SC09B: actual systemd admission must also honor the independent
+ // subtree prerequisite, not merely construct an unverified command.
+ t.Setenv(hostBPFSubtreeScopeEnv,cg)
+ if _,err:=hostAdmissionCommand(r);err==nil||!strings.Contains(err.Error(),"BPF subtree prerequisite"){t.Fatalf("missing subtree policy admitted: %v",err)}
+ if _,err:=installHostBPFSubtreePolicy(direct);err!=nil{t.Fatal(err)}
+ wrongRemoved:=false
+ defer func(){if !wrongRemoved{if err:=removeHostBPFSubtreePolicy(direct);err!=nil{t.Error(err)}}}()
+ t.Setenv(hostBPFSubtreeScopeEnv,direct)
+ if _,err:=hostAdmissionCommand(r);err==nil||!strings.Contains(err.Error(),"outside protected subtree"){t.Fatalf("insufficient descendant policy admitted: %v",err)}
+ if err:=removeHostBPFSubtreePolicy(direct);err!=nil{t.Fatal(err)}
+ wrongRemoved=true
+ t.Setenv(hostBPFSubtreeScopeEnv,cg)
+ if _,err:=installHostBPFSubtreePolicy(cg);err!=nil{t.Fatal(err)}
+ defer func(){if err:=removeHostBPFSubtreePolicy(cg);err!=nil{t.Error(err)}}()
  cmd,err:=hostAdmissionCommand(r);if err!=nil{t.Fatal(err)}
  // Even a descriptor supplied to the systemd-run client must not reach
  // the independent service-manager-created workload.
  cmd.ExtraFiles=[]*os.File{inherited,inheritedDevice}
  if out,err:=cmd.CombinedOutput();err!=nil{journal,_:=exec.Command("/usr/bin/journalctl","--no-pager","-n","40","-u",slice).CombinedOutput();t.Fatalf("service admission: %v %s journal=%s",err,out,journal)}
  raw,err:=os.ReadFile(proof);if err!=nil||!strings.HasPrefix(string(raw),"0::/"+slice+"/"){t.Fatalf("no protected hierarchy proof: %q %v",raw,err)}
+ if _,err:=verifyHostBPFSubtreePolicy(cg);err!=nil{t.Fatal(err)}
+ t.Log("KERNEL PROOF: actual systemd service launched inside verified BPF subtree; missing and insufficient scope refused; LSM policy remained installed (service syscall denial also enforced by existing seccomp)")
  t.Log("KERNEL PROOF: independent systemd admission refused missing policies; BPF/perf/unshare/setns blocked by seccomp, device/sysctl denied, device/sysctl aliases denied, no inherited caller file/device descriptors, workload born in protected slice")
 }

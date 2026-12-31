@@ -47,6 +47,9 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	if err := requireHostBPFMapAdmission(); err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: BPF map policy prerequisite: %w", err)
 	}
+	// Capture the explicit subtree contract before acquiring any lease.
+	subtree, err := guardedHostBPFSubtreeAdmission()
+	if err != nil { return fmt.Errorf("SECURITY BLOCKER: BPF subtree prerequisite: %w", err) }
 	// Explicit capability contract is independent of the existing cgroup
 	// policy; refusal precedes leases, policy acquisition and child creation.
 	if err := requireHostLSMCapability(); err != nil {
@@ -378,6 +381,11 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	if baseline!=nil{
 		if err:=baseline.verify(preflight.CgroupPath);err!=nil{return fmt.Errorf("SECURITY BLOCKER: pre-spawn host baseline: %w",err)}
 	}
+	if subtree != nil {
+		if err := subtree.verifyPlacement(preflight.CgroupPath, cgfd); err != nil {
+			return fmt.Errorf("SECURITY BLOCKER: pre-spawn BPF subtree prerequisite: %w", err)
+		}
+	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: protected process could not be spawned inside cgroup: %w", err)
 	}
@@ -479,6 +487,9 @@ func guardedWorkloadEnvironment(env []string) []string {
 			strings.HasPrefix(entry, "LOCPATH=") ||
 			strings.HasPrefix(entry, "NLSPATH=") ||
 			strings.HasPrefix(entry, "TZDIR=") ||
+			strings.HasPrefix(entry, hostBPFSubtreeScopeEnv+"=") ||
+			strings.HasPrefix(entry, hostBPFMapScopeEnv+"=") ||
+			strings.HasPrefix(entry, hostLSMCapabilityEnv+"=") ||
 			strings.HasPrefix(entry, guardedHostProfileEnv+"=") ||
 			strings.HasPrefix(entry, guardedHostBaselineEnv+"=") ||
 			strings.HasPrefix(entry, guardedCPUBudgetEnv+"=") ||
