@@ -16,7 +16,6 @@ import (
  "github.com/cilium/ebpf/btf"
  "github.com/cilium/ebpf/link"
  "github.com/cilium/ebpf/rlimit"
- "golang.org/x/sys/unix"
 )
 
 const hostSetnsScopeEnv="GAVEL_AGENT_SETNS_SCOPE"
