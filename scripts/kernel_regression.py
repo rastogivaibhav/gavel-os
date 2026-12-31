@@ -51,6 +51,7 @@ CASES = {
     "TestKernelHostBPFStackedPrecedence": 90,
     "TestKernelHostPerfSubtreePolicy": 90,
     "TestKernelHostUserNSSubtreePolicy": 90,
+    "TestKernelHostSetnsSubtreePolicy": 120,
     "TestKernelGuardedResourceBudgets": 90,
     "TestKernelGuardedStorageBudget": 90,
     "TestKernelAggregateParentAdmission": 45,
@@ -166,6 +167,17 @@ def execute(evidence):
                 raise RuntimeError("kernel test compilation failed")
             binary.chmod(0o755)
             report["binary_sha256"] = digest(binary)
+            # Build a self-contained compatibility fixture, never download
+            # or execute third-party binaries in the privileged test.
+            compat = Path(tmp) / "gavel-setns-386"
+            compat_build = subprocess.run(
+                ["go", "build", "-o", str(compat), "./testfixtures/setns"],
+                cwd=ROOT / "enforcer", env={**os.environ, "GOOS": "linux", "GOARCH": "386", "CGO_ENABLED": "0"},
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=180)
+            (evidence / "setns-compat-build.log").write_text(compat_build.stdout)
+            if compat_build.returncode:
+                raise RuntimeError("setns compatibility fixture compilation failed")
+            report["setns_compat_sha256"] = digest(compat)
             listing = command([str(binary), "-test.list", "^TestKernel"])
             (evidence / "inventory.txt").write_text(listing + "\n")
             validate_inventory(listing)
@@ -179,6 +191,8 @@ def execute(evidence):
                     # Preserve the exact interpreter/venv with installed CP dependencies.
                     # Pass no ambient credentials or arbitrary PYTHONPATH through sudo.
                     argv.append("GAVEL_FIXTURE_CONTROLLER_PYTHON=" + sys.executable)
+                if name == "TestKernelHostSetnsSubtreePolicy":
+                    argv.append("GAVEL_FIXTURE_SETNS_COMPAT=" + str(compat))
                 argv += ["timeout", "--kill-after=5s", f"{seconds+5}s", str(binary),
                          "-test.run", "^"+name+"$", "-test.v", f"-test.timeout={seconds}s"]
                 try:

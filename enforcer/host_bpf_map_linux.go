@@ -136,16 +136,20 @@ func verifyHostBPFMapLink(l link.Link,scope uint64,target uint32,offset int16)(h
 }
 
 func verifyHostBPFLinkTag(l link.Link,target uint32,verifyTag func(string)error)(hostLSMEvidence,error){
+	return verifyHostTracingLinkTag(l,target,ebpf.AttachLSMMac,ebpf.LSM,verifyTag)
+}
+
+func verifyHostTracingLinkTag(l link.Link,target uint32,attach ebpf.AttachType,programType ebpf.ProgramType,verifyTag func(string)error)(hostLSMEvidence,error){
 	li,err:=l.Info();if err!=nil{return hostLSMEvidence{},err}
 	trace:=li.Tracing()
-	if li.Type!=link.TracingType||li.ID==0||li.Program==0||trace==nil||ebpf.AttachType(trace.AttachType)!=ebpf.AttachLSMMac||uint32(trace.TargetBtfId)!=target{
+	if li.Type!=link.TracingType||li.ID==0||li.Program==0||trace==nil||ebpf.AttachType(trace.AttachType)!=attach||uint32(trace.TargetBtfId)!=target{
 		return hostLSMEvidence{},fmt.Errorf("BPF map link target or identity mismatch")
 	}
 	p,err:=ebpf.NewProgramFromID(li.Program);if err!=nil{return hostLSMEvidence{},err}
 	defer p.Close()
 	pi,err:=p.Info();if err!=nil{return hostLSMEvidence{},err}
 	pid,ok:=pi.ID()
-	if !ok||pid!=li.Program||pi.Type!=ebpf.LSM{return hostLSMEvidence{},fmt.Errorf("BPF map program identity mismatch")}
+	if !ok||pid!=li.Program||pi.Type!=programType{return hostLSMEvidence{},fmt.Errorf("BPF map program identity mismatch")}
 	if err:=verifyTag(pi.Tag);err!=nil{return hostLSMEvidence{},err}
 	return hostLSMEvidence{Target:target,Program:pid,Link:li.ID},nil
 }

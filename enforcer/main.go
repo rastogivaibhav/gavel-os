@@ -78,6 +78,19 @@ type LinuxRuntimeEvent struct {
 }
 
 func main() {
+	if len(os.Args)>=2&&(os.Args[1]=="host-setns-install"||os.Args[1]=="host-setns-verify"||os.Args[1]=="host-setns-remove"){
+		if len(os.Args)!=3{log.Fatal("usage: gavel-enforcer host-setns-install|host-setns-verify|host-setns-remove CGROUP")}
+		var e hostSetnsEvidence
+		var err error
+		switch os.Args[1]{
+		case "host-setns-install":e,err=installHostSetnsPolicy(os.Args[2])
+		case "host-setns-verify":e,err=verifyHostSetnsPolicy(os.Args[2])
+		case "host-setns-remove":err=removeHostSetnsPolicy(os.Args[2])
+		}
+		if err!=nil{log.Fatalf("SETNS POLICY NOT CONFIRMED: %v",err)}
+		log.Printf("SETNS POLICY %s scope=%s evidence=%+v",os.Args[1],os.Args[2],e)
+		return
+	}
 	if len(os.Args) >= 2 && (os.Args[1] == "host-userns-install" || os.Args[1] == "host-userns-verify" || os.Args[1] == "host-userns-remove") {
 		if len(os.Args)!=3{log.Fatal("usage: gavel-enforcer host-userns-install|host-userns-verify|host-userns-remove CGROUP")}
 		var evidence hostLSMEvidence
@@ -225,6 +238,7 @@ func main() {
 		}
 		return
 	}
+	if _,set:=os.LookupEnv(hostSetnsScopeEnv);set{log.Fatal("SECURITY BLOCKER: setns contract is not daemon admission")}
 	if _, set := os.LookupEnv(hostUserNSScopeEnv); set {
 		log.Fatal("SECURITY BLOCKER: user namespace policy contract is not daemon admission")
 	}

@@ -260,6 +260,10 @@ func TestKernelHostServiceAdmission(t *testing.T){
  if _,err:=hostAdmissionCommand(r);err==nil||!strings.Contains(err.Error(),"user namespace policy prerequisite"){t.Fatalf("missing user namespace policy admitted: %v",err)}
  if _,err:=installHostUserNSPolicy(cg);err!=nil{t.Fatal(err)}
  defer func(){if err:=removeHostUserNSPolicy(cg);err!=nil{t.Error(err)}}()
+ t.Setenv(hostSetnsScopeEnv,cg)
+ if _,err:=hostAdmissionCommand(r);err==nil||!strings.Contains(err.Error(),"setns policy prerequisite"){t.Fatalf("missing setns policy admitted: %v",err)}
+ if _,err:=installHostSetnsPolicy(cg);err!=nil{t.Fatal(err)}
+ defer func(){if err:=removeHostSetnsPolicy(cg);err!=nil{t.Error(err)}}()
  cmd,err:=hostAdmissionCommand(r);if err!=nil{t.Fatal(err)}
  // Even a descriptor supplied to the systemd-run client must not reach
  // the independent service-manager-created workload.
@@ -269,6 +273,8 @@ func TestKernelHostServiceAdmission(t *testing.T){
  if _,err:=verifyHostBPFSubtreePolicy(cg);err!=nil{t.Fatal(err)}
  if _,err:=verifyHostPerfPolicy(cg);err!=nil{t.Fatal(err)}
  if _,err:=verifyHostUserNSPolicy(cg);err!=nil{t.Fatal(err)}
+ if _,err:=verifyHostSetnsPolicy(cg);err!=nil{t.Fatal(err)}
+ t.Log("KERNEL PROOF: actual service admitted with both verified setns hooks; existing seccomp remains independent")
  t.Log("KERNEL PROOF: actual systemd service admitted with verified user namespace subtree; independent service restrictions remain active")
  t.Log("KERNEL PROOF: actual systemd admission refused missing perf policy and ran inside verified perf subtree; existing seccomp remains independent")
  t.Log("KERNEL PROOF: actual systemd service launched inside verified BPF subtree; missing and insufficient scope refused; LSM policy remained installed (service syscall denial also enforced by existing seccomp)")

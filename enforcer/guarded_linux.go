@@ -54,6 +54,8 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	if err != nil { return fmt.Errorf("SECURITY BLOCKER: perf policy prerequisite: %w", err) }
 	userns, err := guardedHostUserNSAdmission()
 	if err != nil { return fmt.Errorf("SECURITY BLOCKER: user namespace policy prerequisite: %w",err) }
+	setns,err:=guardedHostSetnsAdmission()
+	if err!=nil{return fmt.Errorf("SECURITY BLOCKER: setns policy prerequisite: %w",err)}
 	// Explicit capability contract is independent of the existing cgroup
 	// policy; refusal precedes leases, policy acquisition and child creation.
 	if err := requireHostLSMCapability(); err != nil {
@@ -400,6 +402,9 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 			return fmt.Errorf("SECURITY BLOCKER: pre-spawn user namespace policy prerequisite: %w",err)
 		}
 	}
+	if setns!=nil{
+		if err:=setns.verifyPlacement(preflight.CgroupPath,cgfd);err!=nil{return fmt.Errorf("SECURITY BLOCKER: pre-spawn setns policy prerequisite: %w",err)}
+	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: protected process could not be spawned inside cgroup: %w", err)
 	}
@@ -501,6 +506,7 @@ func guardedWorkloadEnvironment(env []string) []string {
 			strings.HasPrefix(entry, "LOCPATH=") ||
 			strings.HasPrefix(entry, "NLSPATH=") ||
 			strings.HasPrefix(entry, "TZDIR=") ||
+			strings.HasPrefix(entry, hostSetnsScopeEnv+"=") ||
 			strings.HasPrefix(entry, hostUserNSScopeEnv+"=") ||
 			strings.HasPrefix(entry, hostPerfScopeEnv+"=") ||
 			strings.HasPrefix(entry, hostBPFSubtreeScopeEnv+"=") ||
