@@ -78,6 +78,19 @@ type LinuxRuntimeEvent struct {
 }
 
 func main() {
+	if len(os.Args) >= 2 && (os.Args[1] == "host-perf-install" || os.Args[1] == "host-perf-verify" || os.Args[1] == "host-perf-remove") {
+		if len(os.Args) != 3 { log.Fatal("usage: gavel-enforcer host-perf-install|host-perf-verify|host-perf-remove CGROUP") }
+		var evidence hostLSMEvidence
+		var err error
+		switch os.Args[1] {
+		case "host-perf-install": evidence,err=installHostPerfPolicy(os.Args[2])
+		case "host-perf-verify": evidence,err=verifyHostPerfPolicy(os.Args[2])
+		case "host-perf-remove": err=removeHostPerfPolicy(os.Args[2])
+		}
+		if err!=nil{log.Fatalf("PERF POLICY NOT CONFIRMED: %v",err)}
+		log.Printf("PERF POLICY %s scope=%s program=%d link=%d",os.Args[1],os.Args[2],evidence.Program,evidence.Link)
+		return
+	}
 	if len(os.Args) >= 2 && (os.Args[1] == "host-bpf-subtree-install" || os.Args[1] == "host-bpf-subtree-verify" || os.Args[1] == "host-bpf-subtree-remove") {
 		if len(os.Args) != 3 { log.Fatal("usage: gavel-enforcer host-bpf-subtree-install|host-bpf-subtree-verify|host-bpf-subtree-remove CGROUP") }
 		var evidence hostLSMEvidence
@@ -198,6 +211,9 @@ func main() {
 			log.Fatalf("SECURITY BLOCKER: orphan recovery incomplete: %v", err)
 		}
 		return
+	}
+	if _, set := os.LookupEnv(hostPerfScopeEnv); set {
+		log.Fatal("SECURITY BLOCKER: perf policy contract is not daemon admission")
 	}
 	if _, set := os.LookupEnv(hostBPFSubtreeScopeEnv); set {
 		log.Fatal("SECURITY BLOCKER: BPF subtree contract is not daemon admission")

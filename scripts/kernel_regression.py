@@ -49,6 +49,7 @@ CASES = {
     "TestKernelHostBPFMapPolicy": 60,
     "TestKernelHostBPFSubtreePolicy": 90,
     "TestKernelHostBPFStackedPrecedence": 90,
+    "TestKernelHostPerfSubtreePolicy": 90,
     "TestKernelGuardedResourceBudgets": 90,
     "TestKernelGuardedStorageBudget": 90,
     "TestKernelAggregateParentAdmission": 45,

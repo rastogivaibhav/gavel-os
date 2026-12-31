@@ -138,16 +138,20 @@ func verifyHostBPFSubtreeTag(scope hostBPFSubtreeIdentity,offset int16,tag strin
 }
 
 func hostBPFSubtreePin(cg string,create bool)(string,hostBPFSubtreeIdentity,error){
+	return hostScopedLSMPin(cg,hostBPFSubtreePinRoot,create)
+}
+
+func hostScopedLSMPin(cg,root string,create bool)(string,hostBPFSubtreeIdentity,error){
 	var zero hostBPFSubtreeIdentity
 	scope,err:=hostBPFSubtreeScope(cg);if err!=nil{return "",zero,err}
 	if err:=validateTrustedDirectoryChain("/sys/fs/bpf");err!=nil{return "",zero,err}
 	var fs unix.Statfs_t
 	if err:=unix.Statfs("/sys/fs/bpf",&fs);err!=nil||uint64(fs.Type)!=uint64(unix.BPF_FS_MAGIC){return "",zero,fmt.Errorf("bpffs required")}
-	if create {if err:=os.Mkdir(hostBPFSubtreePinRoot,0700);err!=nil&&!os.IsExist(err){return "",zero,err}}
-	if err:=validateTrustedDirectoryChain(hostBPFSubtreePinRoot);err!=nil{return "",zero,err}
-	info,err:=os.Lstat(hostBPFSubtreePinRoot)
+	if create {if err:=os.Mkdir(root,0700);err!=nil&&!os.IsExist(err){return "",zero,err}}
+	if err:=validateTrustedDirectoryChain(root);err!=nil{return "",zero,err}
+	info,err:=os.Lstat(root)
 	if err!=nil||info.Mode().Perm()!=0700{return "",zero,fmt.Errorf("invalid BPF subtree pin root")}
-	return filepath.Join(hostBPFSubtreePinRoot,strconv.FormatUint(scope.ID,10)),scope,nil
+	return filepath.Join(root,strconv.FormatUint(scope.ID,10)),scope,nil
 }
 
 func verifyHostBPFSubtreeLink(l link.Link,scope hostBPFSubtreeIdentity,target uint32,offset int16)(hostLSMEvidence,error){
@@ -220,9 +224,13 @@ func guardedHostBPFSubtreeAdmission()(*hostBPFSubtreeAdmissionState,error){
 }
 
 func(s *hostBPFSubtreeAdmissionState)verifyPlacement(parent string,child *os.File)error{
+	return s.verifyPlacementWith(parent,child,verifyHostBPFSubtreePolicy)
+}
+
+func(s *hostBPFSubtreeAdmissionState)verifyPlacementWith(parent string,child *os.File,verify func(string)(hostLSMEvidence,error))error{
 	if actual,err:=hostBPFSubtreeScope(s.path);err!=nil||actual!=s.scope{return fmt.Errorf("subtree scope changed")}
 	if actual,err:=hostBPFSubtreeScope(parent);err!=nil||actual!=s.parent{return fmt.Errorf("subtree admission parent changed")}
-	e,err:=verifyHostBPFSubtreePolicy(s.path)
+	e,err:=verify(s.path)
 	if err!=nil||e!=s.evidence{return fmt.Errorf("required subtree policy identity changed or unavailable: %v",err)}
 	fd,err:=unix.Open(parent,unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC,0)
 	if err!=nil{return err};defer unix.Close(fd)
