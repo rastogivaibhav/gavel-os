@@ -11,6 +11,7 @@ from ipaddress import IPv4Address, IPv6Address
 from fastapi import HTTPException, Request
 
 from api.runtime_contract import MachinePolicyResponse, RuntimeMode, RuntimeOS
+from api.strict_runtime_policy import StrictPolicyError, capture_strict_network_policy
 from auth.jwt_handler import verify_token
 
 
@@ -202,7 +203,42 @@ def build_runtime_policy(
     runtime_arch: str,
     runtime_mode: RuntimeMode | str,
     enforcement_capable: bool,
+    strict_composed: bool = False,
 ) -> MachinePolicyResponse:
+    if strict_composed:
+        if (
+            runtime_os != RuntimeOS.LINUX
+            or runtime_mode != RuntimeMode.ENFORCE
+            or runtime_arch not in ("amd64", "arm64")
+            or enforcement_capable is not True
+        ):
+            raise StrictPolicyError("strict runtime policy invalid")
+        snapshot = capture_strict_network_policy()
+        try:
+            status = control_plane_status_from_app(app)
+        except Exception:
+            raise StrictPolicyError("strict runtime policy unavailable") from None
+        if status != "online":
+            raise StrictPolicyError("strict runtime policy unavailable")
+        return MachinePolicyResponse(
+            host_id=host_id,
+            runtime_os=RuntimeOS.LINUX,
+            runtime_arch=runtime_arch,
+            runtime_mode=RuntimeMode.ENFORCE,
+            enforcement_capable=True,
+            auth_status="authenticated",
+            control_plane_status="online",
+            policy_version=snapshot.version,
+            reason_code="POLICY_SYNC_READY",
+            monitored_pids=[],
+            blocked_ipv4=list(snapshot.ipv4),
+            blocked_ipv6=list(snapshot.ipv6),
+            blocked_targets=[],
+            monitored_processes=[],
+            proxy_ipv4=None,
+            proxy_port=None,
+        )
+
     control_plane_status = control_plane_status_from_app(app)
     normalized_runtime_mode = (
         runtime_mode.value if isinstance(runtime_mode, RuntimeMode) else runtime_mode

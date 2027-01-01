@@ -14,6 +14,7 @@ from api.control_plane import (
     evaluate_runtime_decision,
     require_machine_auth,
 )
+from api.machine_principals import STRICT_MACHINE_AUTH_MODE, runtime_policy_host
 from api.middleware.rate_limit import (
     LIMIT_HEARTBEAT,
     LIMIT_POLICY,
@@ -33,6 +34,12 @@ from api.runtime_contract import (
     RuntimeEventEnvelope,
     RuntimeEventType,
     RuntimeVerdict,
+)
+from api.strict_runtime_policy import StrictPolicyError, strict_request_supported
+from api.strict_runtime_validation import (
+    evaluate_strict_runtime_decision,
+    resolve_strict_runtime_contract,
+    strict_validation_requested,
 )
 from auth.jwt_handler import extract_identity_context
 from srp.sdk.models import AuditEvent
@@ -295,21 +302,29 @@ async def runtime_heartbeat(request: Request, payload: MachineHeartbeatRequest):
 @router.post("/runtime/validate")
 @_rate_limit(LIMIT_VALIDATE)
 async def validate_runtime_action(request: Request, payload: MachineValidateRequest):
-    require_machine_auth(request)
-    decision = evaluate_runtime_decision(
-        request.app,
-        action=payload.action,
-        method=payload.method,
-        target_tenant_id=payload.target_tenant_id,
-        required_clearance=payload.required_clearance,
-        host_id=payload.host_id,
-        agent_id=payload.agent_id,
-        runtime_mode=payload.runtime_mode,
-        enforcement_capable=payload.enforcement_capable,
-        runtime_os=payload.runtime_os.value,
-        runtime_arch=payload.runtime_arch,
-        headers={key.lower(): value for key, value in request.headers.items()},
-    )
+    if strict_validation_requested(request):
+        contract = resolve_strict_runtime_contract(request, payload)
+        host_id = contract.host_id
+        target_tenant = contract.target_tenant
+        decision = evaluate_strict_runtime_decision(request.app, payload, contract)
+    else:
+        host_id = payload.host_id
+        target_tenant = payload.target_tenant_id
+        require_machine_auth(request)
+        decision = evaluate_runtime_decision(
+            request.app,
+            action=payload.action,
+            method=payload.method,
+            target_tenant_id=payload.target_tenant_id,
+            required_clearance=payload.required_clearance,
+            host_id=payload.host_id,
+            agent_id=payload.agent_id,
+            runtime_mode=payload.runtime_mode,
+            enforcement_capable=payload.enforcement_capable,
+            runtime_os=payload.runtime_os.value,
+            runtime_arch=payload.runtime_arch,
+            headers={key.lower(): value for key, value in request.headers.items()},
+        )
 
     # Always log policy decisions (both ALLOW and DENY) to audit ledger
     audit_outcome = "SUCCESS" if decision["is_allowed"] else "FAILURE"
@@ -317,9 +332,9 @@ async def validate_runtime_action(request: Request, payload: MachineValidateRequ
         request,
         recipe_id="runtime-policy-validation",
         step_id="validate-connection",
-        actor=payload.host_id,
+        actor=host_id,
         action=payload.action,
-        target_system=payload.target_tenant_id,
+        target_system=target_tenant,
         outcome=audit_outcome,
         payload_hash=f"policy-decision:{decision['reason_code']}",
     )
@@ -327,7 +342,7 @@ async def validate_runtime_action(request: Request, payload: MachineValidateRequ
     await _broadcast_runtime_event(
         RuntimeEventEnvelope(
             event_type=RuntimeEventType.POLICY_VERDICT,
-            host_id=payload.host_id,
+            host_id=host_id,
             runtime_os=payload.runtime_os,
             runtime_arch=payload.runtime_arch,
             agent_id=payload.agent_id,
@@ -350,19 +365,26 @@ async def validate_runtime_action(request: Request, payload: MachineValidateRequ
 @router.post("/runtime/policy", response_model=MachinePolicyResponse)
 @_rate_limit(LIMIT_POLICY)
 async def get_runtime_policy(request: Request, payload: MachinePolicyRequest):
-    require_machine_auth(request)
-    policy = build_runtime_policy(
-        app=request.app,
-        host_id=payload.host_id,
-        runtime_os=payload.runtime_os,
-        runtime_arch=payload.runtime_arch,
-        runtime_mode=payload.runtime_mode,
-        enforcement_capable=payload.enforcement_capable,
-    )
+    host_id = runtime_policy_host(request, payload.host_id)
+    strict = request.scope.get("state", {}).get("gavel_auth_mode") == STRICT_MACHINE_AUTH_MODE
+    if strict and not strict_request_supported(payload):
+        raise HTTPException(status_code=400, detail="Unsupported strict runtime policy request")
+    try:
+        policy = build_runtime_policy(
+            app=request.app,
+            host_id=host_id,
+            runtime_os=payload.runtime_os,
+            runtime_arch=payload.runtime_arch,
+            runtime_mode=payload.runtime_mode,
+            enforcement_capable=payload.enforcement_capable,
+            strict_composed=strict,
+        )
+    except StrictPolicyError:
+        raise HTTPException(status_code=503, detail="Strict runtime policy unavailable") from None
     await _broadcast_runtime_event(
         RuntimeEventEnvelope(
             event_type=RuntimeEventType.COMPONENT_HEALTH,
-            host_id=payload.host_id,
+            host_id=host_id,
             runtime_os=payload.runtime_os,
             runtime_arch=payload.runtime_arch,
             agent_id=payload.agent_id,

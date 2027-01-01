@@ -43,8 +43,35 @@ CASES = {
     "TestKernelGuardedEnforcementFaults": 180,
     "TestKernelGuardedPartialRollbackSurvivor": 90,
     "TestKernelGuardedStrictHostProfile": 65,
+    "TestKernelGuardedControllerPolicy": 90,
+    "TestKernelGuardedControllerRotation": 100,
+    "TestKernelHostLSMCapability": 40,
+    "TestKernelHostBPFMapPolicy": 60,
+    "TestKernelHostBPFSubtreePolicy": 90,
+    "TestKernelHostBPFStackedPrecedence": 90,
+    "TestKernelHostPerfSubtreePolicy": 90,
+    "TestKernelHostUserNSSubtreePolicy": 90,
+    "TestKernelHostSetnsSubtreePolicy": 120,
     "TestKernelGuardedResourceBudgets": 90,
     "TestKernelGuardedStorageBudget": 90,
+    "TestKernelAggregateParentAdmission": 45,
+    "TestKernelAggregateCPUConcurrent": 45,
+    "TestKernelAggregateMemoryConcurrent": 45,
+    "TestKernelAggregatePIDConcurrent": 45,
+    "TestKernelAggregateStoragePoolAdmission": 45,
+    "TestKernelAggregateStorageConcurrent": 45,
+    "TestKernelAggregateIOConcurrent": 60,
+    "TestKernelAggregateIOWriteConcurrent": 60,
+    "TestKernelHostDiscoveryIndependentDenial": 30,
+    "TestKernelHostContinuousObservation": 30,
+    "TestKernelHostDenialTelemetry": 30,
+    "TestKernelHostAuthorizedResponse": 30,
+    "TestKernelHostDevicePolicyDenial": 30,
+    "TestKernelHostBlockDevicePolicy": 30,
+    "TestKernelHostSysctlPolicy": 30,
+    "TestKernelHostServiceAdmission": 70,
+    "TestKernelHostCompositePlacement": 120,
+    "TestKernelHostInheritedDescriptors": 120,
 }
 # Subprocess entry points, not standalone assertions. Their parent tests invoke them.
 HELPERS = {
@@ -142,6 +169,17 @@ def execute(evidence):
                 raise RuntimeError("kernel test compilation failed")
             binary.chmod(0o755)
             report["binary_sha256"] = digest(binary)
+            # Build a self-contained compatibility fixture, never download
+            # or execute third-party binaries in the privileged test.
+            compat = Path(tmp) / "gavel-setns-386"
+            compat_build = subprocess.run(
+                ["go", "build", "-o", str(compat), "./testfixtures/setns"],
+                cwd=ROOT / "enforcer", env={**os.environ, "GOOS": "linux", "GOARCH": "386", "CGO_ENABLED": "0"},
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=180)
+            (evidence / "setns-compat-build.log").write_text(compat_build.stdout)
+            if compat_build.returncode:
+                raise RuntimeError("setns compatibility fixture compilation failed")
+            report["setns_compat_sha256"] = digest(compat)
             listing = command([str(binary), "-test.list", "^TestKernel"])
             (evidence / "inventory.txt").write_text(listing + "\n")
             validate_inventory(listing)
@@ -150,10 +188,15 @@ def execute(evidence):
                 name, seconds = case["name"], case["timeout_seconds"]
                 print(f"Running {name}", flush=True)
                 start = time.monotonic()
-                argv = [
-                    "sudo", "-n", "env", "GAVEL_RUN_KERNEL_TESTS=1", "timeout",
-                     "--kill-after=5s", f"{seconds+5}s", str(binary),
-                     "-test.run", "^"+name+"$", "-test.v", f"-test.timeout={seconds}s"]
+                argv = ["sudo", "-n", "env", "GAVEL_RUN_KERNEL_TESTS=1"]
+                if name in ("TestKernelGuardedControllerPolicy", "TestKernelGuardedControllerRotation"):
+                    # Preserve the exact interpreter/venv with installed CP dependencies.
+                    # Pass no ambient credentials or arbitrary PYTHONPATH through sudo.
+                    argv.append("GAVEL_FIXTURE_CONTROLLER_PYTHON=" + sys.executable)
+                if name == "TestKernelHostSetnsSubtreePolicy":
+                    argv.append("GAVEL_FIXTURE_SETNS_COMPAT=" + str(compat))
+                argv += ["timeout", "--kill-after=5s", f"{seconds+5}s", str(binary),
+                         "-test.run", "^"+name+"$", "-test.v", f"-test.timeout={seconds}s"]
                 try:
                     proc = subprocess.run(argv, cwd=ROOT, stdout=subprocess.PIPE,
                                           stderr=subprocess.STDOUT, text=True, errors="replace",

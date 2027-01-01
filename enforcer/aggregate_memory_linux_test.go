@@ -1,0 +1,177 @@
+//go:build linux
+
+package main
+
+import (
+ "context"
+ "encoding/json"
+ "os"
+ "os/exec"
+ "path/filepath"
+ "runtime"
+ "strconv"
+ "strings"
+ "testing"
+ "time"
+
+ "golang.org/x/sys/unix"
+)
+
+// A finite 96 MiB allocation per worker, held for a common interval. No
+// allocation growth loop, host-wide pressure, or production credentials.
+func TestAggregateMemoryWorker(t *testing.T){
+ a:=os.Args
+ if len(a)<5||a[len(a)-4]!="aggregate-memory-worker"{t.Skip("synthetic fixture")}
+ if os.Geteuid()!=421367&&os.Geteuid()!=421368{t.Fatal("unexpected fixture identity")}
+ start,err:=strconv.ParseInt(a[len(a)-3],10,64);if err!=nil{t.Fatal(err)}
+ marker:=a[len(a)-2]
+ if a[len(a)-1]!="bounded"{t.Fatal("invalid fixture")}
+ at:=time.Unix(0,start)
+ if wait:=time.Until(at);wait>0{if wait>5*time.Second{t.Fatal("invalid start window")};time.Sleep(wait)}
+ if time.Since(at)>500*time.Millisecond{t.Fatal("missed synchronized start")}
+ if err:=os.WriteFile(marker+".started",[]byte("started"),0600);err!=nil{t.Fatal(err)}
+ data,err:=unix.Mmap(-1,0,96<<20,unix.PROT_READ|unix.PROT_WRITE,unix.MAP_PRIVATE|unix.MAP_ANONYMOUS);if err!=nil{t.Fatal(err)}
+ for i:=0;i<len(data);i+=os.Getpagesize(){data[i]=1}
+ if err:=os.WriteFile(marker+".charged",[]byte("charged"),0600);err!=nil{t.Fatal(err)}
+ if wait:=time.Until(at.Add(2500*time.Millisecond));wait>0{time.Sleep(wait)}
+ runtime.KeepAlive(data)
+ if err:=unix.Munmap(data);err!=nil{t.Fatal(err)}
+ if err:=os.WriteFile(marker,[]byte("completed"),0600);err!=nil{t.Fatal(err)}
+}
+
+func TestAggregateMemorySupervisor(t *testing.T){
+ a:=os.Args
+ if len(a)<4||a[len(a)-4]!="aggregate-memory-supervisor"{t.Skip("synthetic supervisor fixture")}
+ if os.Getenv("GAVEL_RUN_KERNEL_TESTS")!="1"||os.Geteuid()!=0{t.Fatal("requires authorized disposable VM")}
+ exe,err:=os.Executable();if err!=nil{t.Fatal(err)}
+ argv:=artexFixtureArgv(t,[]string{exe,"-test.run=^TestAggregateMemoryWorker$","-test.v","--","aggregate-memory-worker",a[len(a)-3],a[len(a)-2],a[len(a)-1]})
+ if err:=runGuardedAgent(argv);err!=nil{t.Fatal(err)}
+}
+
+func TestKernelAggregateMemoryConcurrent(t *testing.T){
+ if os.Getenv("GAVEL_RUN_KERNEL_TESTS")!="1"{t.Skip("authorized disposable VM only")}
+ if os.Geteuid()!=0{t.Fatal("requires root")}
+ parent,ok:=resolveLinuxCgroupPath();if !ok{t.Fatal("no parent")}
+ exe,err:=os.Executable();if err!=nil{t.Fatal(err)}
+ type fixture struct{uid int;root,work string;policy []byte}
+ fixtures:=make([]fixture,2)
+ for i:=range fixtures{
+  uid:=421367+i
+  root,err:=os.MkdirTemp("/mnt","gavel-aggregate-memory-work-");if err!=nil{t.Fatal(err)}
+  t.Cleanup(func(){if err:=os.Remove(root);err!=nil{t.Errorf("storage cleanup: %v",err)}})
+  mountStorageFixture(t,root,uid)
+  work:=filepath.Join(root,"work")
+  read,execute:=[]string{work,exe},[]string{exe}
+  for _,path:=range []string{"/usr/lib","/lib","/lib64","/etc/ld.so.cache"}{
+   if _,err:=os.Stat(path);err!=nil{continue}
+   read=append(read,path);if path!="/etc/ld.so.cache"{execute=append(execute,path)}
+  }
+  read,execute=artexFixturePaths(t,read,execute)
+  policy,err:=json.Marshal(guardedFilesystemPolicy{Read:read,Write:[]string{work},Execute:execute});if err!=nil{t.Fatal(err)}
+  fixtures[i]=fixture{uid,root,work,policy}
+ }
+ // Nonbinding parent is the positive guarded control: local ceilings and
+ // all other security policy are unchanged across the two rounds.
+ for _,mode:=range []string{"nonbinding","aggregate"}{
+  t.Run(mode,func(t *testing.T){
+   ceiling:=uint64(320<<20);if mode=="aggregate"{ceiling=160<<20}
+   p:=&aggregateParentPolicy{CPUMillicores:1000,MemoryBytes:ceiling,PidsMax:128}
+   provisionReservedFixture(t,parent,p)
+   cg:=p.Path
+   b:=&guardedResourceBudget{CPUMillicores:500,MemoryBytes:128<<20,PidsMax:32}
+   if err:=p.verify(cg,b);err!=nil{t.Fatal(err)}
+   contract,err:=json.Marshal(p);if err!=nil{t.Fatal(err)}
+   ctx,cancel:=context.WithTimeout(context.Background(),12*time.Second);defer cancel()
+   start:=time.Now().Add(1500*time.Millisecond).UnixNano()
+   type result struct{label string;out []byte;err error}
+   done:=make(chan result,3)
+   for i,f:=range fixtures{
+    id:=strconv.Itoa(f.uid)
+    marker:=filepath.Join(f.work,mode)
+    cmd:=exec.CommandContext(ctx,exe,"-test.run=^TestAggregateMemorySupervisor$","-test.v","--","aggregate-memory-supervisor",strconv.FormatInt(start,10),marker,"bounded")
+    cmd.Env=append(os.Environ(),
+     "GAVEL_CGROUP_PATH="+cg,aggregateParentEnv+"="+string(contract),
+     "GAVEL_AGENT_UID="+id,"GAVEL_AGENT_GID="+id,
+     "GAVEL_MACHINE_KEY=","GAVEL_POLICY_AUTHORITY=","GAVEL_BLOCKED_IPS=","GAVEL_BLOCKED_IPV6=","GAVEL_MONITORED_PIDS=","GAVEL_PROXY_IPV4=","GAVEL_PROXY_PORT=",
+     guardedHostProfileEnv+"=strict",guardedFilesystemProfileEnv+"=isolated",guardedFilesystemEnv+"="+string(f.policy),
+     guardedNetProfileEnv+"=tcp-services",guardedTCPAllowEnv+"=[]",
+     guardedCPUBudgetEnv+"=500",guardedMemoryBudgetEnv+"=134217728",guardedPidsBudgetEnv+"=32",
+     guardedStorageRootEnv+"="+f.root,guardedStorageBytesEnv+"=8388608",guardedStorageInodesEnv+"=128")
+    label:=strconv.Itoa(i)
+    go func(){out,err:=cmd.CombinedOutput();done<-result{label,out,err}}()
+   }
+   svc,serviceFD:=reservedFixtureCommand(t,ctx,exe,p,"memory")
+   defer serviceFD.Close()
+   go func(){out,err:=svc.CombinedOutput();done<-result{"service",out,err}}()
+   failures:=0
+   var ticks []int64
+   var serviceOutput string
+   for i:=0;i<3;i++{
+    r:=<-done
+    if r.label=="service"{
+     serviceOutput=string(r.out)
+     if r.err!=nil{t.Errorf("service: %v %s",r.err,r.out)}
+     for _,line:=range strings.Split(string(r.out),"\n"){
+      if strings.HasPrefix(line,"service-cgroup=")&&!strings.HasSuffix(line,"/"+filepath.Base(filepath.Dir(cg))+"/essential"){t.Error("service inside aggregate")}
+      if strings.HasPrefix(line,"service-heartbeat="){v,e:=strconv.ParseInt(strings.TrimPrefix(line,"service-heartbeat="),10,64);if e!=nil{t.Error(e)}else{ticks=append(ticks,v)}}
+     }
+     if !strings.Contains(string(r.out),"service-cgroup=0::"){t.Error("missing service cgroup evidence")}
+    }else{
+     t.Logf("worker %s: %v %s",r.label,r.err,r.out)
+     if r.err!=nil{
+      failures++
+      if !strings.Contains(string(r.out),"protected workload exited with error: signal: killed"){t.Errorf("unexpected failure, not kernel kill: %s",r.out)}
+     }
+    }
+   }
+   if ctx.Err()!=nil{t.Fatal(ctx.Err())}
+   verifyReservedFixtureEffects(t,p,start,start+int64(2500*time.Millisecond),serviceOutput,mode=="aggregate")
+   if len(ticks)!=51||ticks[0]>start||ticks[len(ticks)-1]<start+int64(2500*time.Millisecond){t.Fatal("service did not span pressure interval")}
+   var worst int64
+   for i:=1;i<len(ticks);i++{gap:=ticks[i]-ticks[i-1];if gap<=0||gap>int64(500*time.Millisecond){t.Fatalf("service heartbeat gap: %s",time.Duration(gap))};worst=max(worst,gap)}
+   completed:=0
+   for _,f:=range fixtures{
+    marker:=filepath.Join(f.work,mode)
+    if raw,e:=os.ReadFile(marker+".started");e!=nil||string(raw)!="started"{t.Fatalf("worker did not start: %v",e)}
+    if raw,e:=os.ReadFile(marker);e==nil&&string(raw)=="completed"{
+     completed++
+     if raw,e:=os.ReadFile(marker+".charged");e!=nil||string(raw)!="charged"{t.Fatal("completion without charge evidence")}
+    }else if !os.IsNotExist(e){t.Fatalf("unexpected completion marker: %q %v",raw,e)}
+   }
+   readCounter:=func(file,key string)uint64{
+    t.Helper()
+    path,e:=guardedLimitFile(cg,file);if e!=nil{t.Fatal(e)}
+    raw,e:=os.ReadFile(path);if e!=nil{t.Fatal(e)}
+    for _,line:=range strings.Split(string(raw),"\n"){f:=strings.Fields(line);if len(f)==2&&f[0]==key{v,e:=strconv.ParseUint(f[1],10,64);if e!=nil{t.Fatal(e)};return v}}
+    t.Fatalf("missing counter %s.%s",file,key);return 0
+   }
+   localOOM:=readCounter("memory.events.local","oom")
+   localMax:=readCounter("memory.events.local","max")
+   killed:=readCounter("memory.events","oom_kill")
+   pids:=readCounter("pids.events","max")
+   if pids!=0{t.Fatal("unexpected task limit")}
+   if mode=="nonbinding"{
+    if failures!=0||completed!=2||localOOM!=0||killed!=0||localMax!=0{t.Fatal("positive guarded control failed")}
+   }else{
+    if failures<1||failures+completed!=2||localOOM==0||localMax==0||killed==0{t.Fatalf("aggregate memory outcome: failures=%d completed=%d parent_oom=%d parent_max=%d killed=%d",failures,completed,localOOM,localMax,killed)}
+   }
+   if err:=p.verify(cg,b);err!=nil{t.Fatal(err)}
+   // Parent OOM may select multiple victims before asynchronous cleanup.
+   // Verify a fresh guarded workload can complete after pressure subsides.
+   if mode=="aggregate"{
+    f:=fixtures[0]
+    marker:=filepath.Join(f.work,"recovery")
+    id:=strconv.Itoa(f.uid)
+    cmd:=exec.CommandContext(ctx,exe,"-test.run=^TestAggregateMemorySupervisor$","-test.v","--","aggregate-memory-supervisor",strconv.FormatInt(time.Now().Add(500*time.Millisecond).UnixNano(),10),marker,"bounded")
+    cmd.Env=append(os.Environ(),"GAVEL_CGROUP_PATH="+cg,aggregateParentEnv+"="+string(contract),"GAVEL_AGENT_UID="+id,"GAVEL_AGENT_GID="+id,"GAVEL_MACHINE_KEY=","GAVEL_POLICY_AUTHORITY=","GAVEL_BLOCKED_IPS=","GAVEL_BLOCKED_IPV6=","GAVEL_MONITORED_PIDS=","GAVEL_PROXY_IPV4=","GAVEL_PROXY_PORT=",guardedHostProfileEnv+"=strict",guardedFilesystemProfileEnv+"=isolated",guardedFilesystemEnv+"="+string(f.policy),guardedNetProfileEnv+"=tcp-services",guardedTCPAllowEnv+"=[]",guardedCPUBudgetEnv+"=500",guardedMemoryBudgetEnv+"=134217728",guardedPidsBudgetEnv+"=32",guardedStorageRootEnv+"="+f.root,guardedStorageBytesEnv+"=8388608",guardedStorageInodesEnv+"=128")
+    if out,e:=cmd.CombinedOutput();e!=nil{t.Fatalf("post-pressure recovery: %v %s",e,out)}
+    if raw,e:=os.ReadFile(marker);e!=nil||string(raw)!="completed"{t.Fatalf("missing recovery completion: %v",e)}
+    if readCounter("memory.events.local","oom")!=localOOM||readCounter("memory.events","oom_kill")!=killed{t.Fatal("new OOM during recovery")}
+    t.Log("KERNEL PROOF: fresh guarded workload completed after aggregate OOM without new OOM events")
+   }
+   entries,err:=os.ReadDir(cg);if err!=nil{t.Fatal(err)}
+   for _,e:=range entries{if e.IsDir(){t.Fatalf("residual child cgroup: %s",e.Name())}}
+   t.Logf("KERNEL PROOF: %s parent_bytes=%d completed=%d failures=%d parent_oom=%d parent_max=%d oom_kill=%d service_heartbeats=%d max_gap=%s",mode,ceiling,completed,failures,localOOM,localMax,killed,len(ticks),time.Duration(worst))
+  })
+ }
+}

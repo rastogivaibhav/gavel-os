@@ -5,6 +5,7 @@ package main
 //go:generate go run github.com/cilium/ebpf/cmd/bpf2go bpf gavel.bpf.c -- -I../headers
 
 import (
+	"context"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -77,6 +78,124 @@ type LinuxRuntimeEvent struct {
 }
 
 func main() {
+	if len(os.Args)>=2&&(os.Args[1]=="host-setns-install"||os.Args[1]=="host-setns-verify"||os.Args[1]=="host-setns-remove"){
+		if len(os.Args)!=3{log.Fatal("usage: gavel-enforcer host-setns-install|host-setns-verify|host-setns-remove CGROUP")}
+		var e hostSetnsEvidence
+		var err error
+		switch os.Args[1]{
+		case "host-setns-install":e,err=installHostSetnsPolicy(os.Args[2])
+		case "host-setns-verify":e,err=verifyHostSetnsPolicy(os.Args[2])
+		case "host-setns-remove":err=removeHostSetnsPolicy(os.Args[2])
+		}
+		if err!=nil{log.Fatalf("SETNS POLICY NOT CONFIRMED: %v",err)}
+		log.Printf("SETNS POLICY %s scope=%s evidence=%+v",os.Args[1],os.Args[2],e)
+		return
+	}
+	if len(os.Args) >= 2 && (os.Args[1] == "host-userns-install" || os.Args[1] == "host-userns-verify" || os.Args[1] == "host-userns-remove") {
+		if len(os.Args)!=3{log.Fatal("usage: gavel-enforcer host-userns-install|host-userns-verify|host-userns-remove CGROUP")}
+		var evidence hostLSMEvidence
+		var err error
+		switch os.Args[1]{
+		case "host-userns-install": evidence,err=installHostUserNSPolicy(os.Args[2])
+		case "host-userns-verify": evidence,err=verifyHostUserNSPolicy(os.Args[2])
+		case "host-userns-remove": err=removeHostUserNSPolicy(os.Args[2])
+		}
+		if err!=nil{log.Fatalf("USER NAMESPACE POLICY NOT CONFIRMED: %v",err)}
+		log.Printf("USER NAMESPACE POLICY %s scope=%s program=%d link=%d",os.Args[1],os.Args[2],evidence.Program,evidence.Link)
+		return
+	}
+	if len(os.Args) >= 2 && (os.Args[1] == "host-perf-install" || os.Args[1] == "host-perf-verify" || os.Args[1] == "host-perf-remove") {
+		if len(os.Args) != 3 { log.Fatal("usage: gavel-enforcer host-perf-install|host-perf-verify|host-perf-remove CGROUP") }
+		var evidence hostLSMEvidence
+		var err error
+		switch os.Args[1] {
+		case "host-perf-install": evidence,err=installHostPerfPolicy(os.Args[2])
+		case "host-perf-verify": evidence,err=verifyHostPerfPolicy(os.Args[2])
+		case "host-perf-remove": err=removeHostPerfPolicy(os.Args[2])
+		}
+		if err!=nil{log.Fatalf("PERF POLICY NOT CONFIRMED: %v",err)}
+		log.Printf("PERF POLICY %s scope=%s program=%d link=%d",os.Args[1],os.Args[2],evidence.Program,evidence.Link)
+		return
+	}
+	if len(os.Args) >= 2 && (os.Args[1] == "host-bpf-subtree-install" || os.Args[1] == "host-bpf-subtree-verify" || os.Args[1] == "host-bpf-subtree-remove") {
+		if len(os.Args) != 3 { log.Fatal("usage: gavel-enforcer host-bpf-subtree-install|host-bpf-subtree-verify|host-bpf-subtree-remove CGROUP") }
+		var evidence hostLSMEvidence
+		var err error
+		switch os.Args[1] {
+		case "host-bpf-subtree-install": evidence, err = installHostBPFSubtreePolicy(os.Args[2])
+		case "host-bpf-subtree-verify": evidence, err = verifyHostBPFSubtreePolicy(os.Args[2])
+		case "host-bpf-subtree-remove": err = removeHostBPFSubtreePolicy(os.Args[2])
+		}
+		if err != nil { log.Fatalf("BPF SUBTREE POLICY NOT CONFIRMED: %v", err) }
+		log.Printf("BPF SUBTREE POLICY %s scope=%s program=%d link=%d", os.Args[1], os.Args[2], evidence.Program, evidence.Link)
+		return
+	}
+	if len(os.Args) >= 2 && (os.Args[1] == "host-bpf-map-install" || os.Args[1] == "host-bpf-map-verify" || os.Args[1] == "host-bpf-map-remove") {
+		if len(os.Args) != 3 { log.Fatal("usage: gavel-enforcer host-bpf-map-install|host-bpf-map-verify|host-bpf-map-remove CGROUP") }
+		var evidence hostLSMEvidence
+		var err error
+		switch os.Args[1] {
+		case "host-bpf-map-install": evidence, err = installHostBPFMapPolicy(os.Args[2])
+		case "host-bpf-map-verify": evidence, err = verifyHostBPFMapPolicy(os.Args[2])
+		case "host-bpf-map-remove": err = removeHostBPFMapPolicy(os.Args[2])
+		}
+		if err != nil { log.Fatalf("BPF MAP POLICY NOT CONFIRMED: %v", err) }
+		log.Printf("BPF MAP POLICY %s exact_leaf=%s program=%d link=%d", os.Args[1], os.Args[2], evidence.Program, evidence.Link)
+		return
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "host-lsm-preflight" {
+		if len(os.Args) != 2 { log.Fatal("usage: gavel-enforcer host-lsm-preflight") }
+		evidence, err := probeHostLSMCapability()
+		if err != nil { log.Fatalf("BPF LSM CAPABILITY BLOCKED: %v", err) }
+		log.Printf("BPF LSM CAPABILITY VERIFIED: hook=%s target_btf_id=%d program_id=%d link_id=%d cleanup=verified; no operative LSM policy installed", hostLSMHook, evidence.Target, evidence.Program, evidence.Link)
+		return
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "host-admit" {
+		r, err := parseHostAdmission(os.Args[2:]); if err != nil { log.Fatal(err) }
+		if err := runHostAdmission(r); err != nil { log.Fatalf("HOST ADMISSION FAILED: %v", err) }
+		return
+	}
+	if len(os.Args) >= 2 && (os.Args[1] == "host-sysctl-install" || os.Args[1] == "host-sysctl-verify") {
+		if len(os.Args) != 4 { log.Fatal("usage: gavel-enforcer host-sysctl-install|host-sysctl-verify CGROUP SYSCTL_NAME") }
+		if err := rlimit.RemoveMemlock(); err != nil { log.Fatal(err) }
+		var err error
+		if os.Args[1] == "host-sysctl-install" { err = installHostSysctlRule(os.Args[2], os.Args[3]) } else { err = verifyHostSysctlRule(os.Args[2], os.Args[3]) }
+		if err != nil { log.Fatalf("SYSCTL POLICY NOT CONFIRMED: %v", err) }
+		log.Printf("SYSCTL POLICY CONFIRMED: %s", hostSysctlPolicyID(os.Args[3])); return
+	}
+	if len(os.Args) >= 2 && (os.Args[1] == "host-device-install" || os.Args[1] == "host-device-events") {
+		if len(os.Args) != 6 { log.Fatal("usage: gavel-enforcer host-device-install|host-device-events CGROUP char|block MAJOR MINOR") }
+		r, err := parseHostDeviceRule(os.Args[3:]); if err != nil { log.Fatal(err) }
+		if err := rlimit.RemoveMemlock(); err != nil { log.Fatal(err) }
+		if os.Args[1] == "host-device-install" {
+			if err := installHostDeviceRule(os.Args[2], r); err != nil { log.Fatalf("DEVICE POLICY NOT CONFIRMED: %v", err) }
+			log.Printf("DEVICE POLICY PINNED: %s", r.policyID()); return
+		}
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM); defer cancel()
+		if err := observeHostDeviceRule(ctx, os.Args[2], r, os.Stdout); err != nil { log.Fatalf("DEVICE OBSERVATION FAILED: %v", err) }
+		return
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "host-response" {
+		r, err := parseHostResponse(os.Args[2:]); if err != nil { log.Fatal(err) }
+		parent, ok := resolveLinuxCgroupPath(); if !ok { log.Fatal("response cgroup parent unavailable") }
+		if err := executeHostResponse(parent, r); err != nil { log.Fatalf("HOST RESPONSE NOT CONFIRMED: %v", err) }
+		log.Printf("HOST RESPONSE CONFIRMED: %s %s cgroup_id=%d", r.Action, r.Name, r.CgroupID)
+		return
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "host-denials" {
+		if len(os.Args) != 2 { log.Fatal("usage: gavel-enforcer host-denials") }
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		if err := rlimit.RemoveMemlock(); err != nil { log.Fatal(err) }
+		if err := hostDenialsCommand(ctx, os.Stdout); err != nil { log.Fatalf("HOST DENIAL OBSERVATION FAILED: %v", err) }
+		return
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "host-observe" {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		if err := hostObserveCommand(ctx, os.Args[2:], os.Stdout); err != nil { log.Fatalf("HOST OBSERVATION FAILED: %v", err) }
+		return
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "run" {
 		if err := runGuardedAgent(os.Args[2:]); err != nil {
 			log.Fatalf("SECURITY BLOCKER: guarded agent run failed: %v", err)
@@ -118,6 +237,23 @@ func main() {
 			log.Fatalf("SECURITY BLOCKER: orphan recovery incomplete: %v", err)
 		}
 		return
+	}
+	if _,set:=os.LookupEnv(hostCompositeScopeEnv);set{log.Fatal("SECURITY BLOCKER: mandatory host protection is not daemon admission")}
+	if _,set:=os.LookupEnv(hostSetnsScopeEnv);set{log.Fatal("SECURITY BLOCKER: setns contract is not daemon admission")}
+	if _, set := os.LookupEnv(hostUserNSScopeEnv); set {
+		log.Fatal("SECURITY BLOCKER: user namespace policy contract is not daemon admission")
+	}
+	if _, set := os.LookupEnv(hostPerfScopeEnv); set {
+		log.Fatal("SECURITY BLOCKER: perf policy contract is not daemon admission")
+	}
+	if _, set := os.LookupEnv(hostBPFSubtreeScopeEnv); set {
+		log.Fatal("SECURITY BLOCKER: BPF subtree contract is not daemon admission")
+	}
+	if _, set := os.LookupEnv(hostBPFMapScopeEnv); set {
+		log.Fatal("SECURITY BLOCKER: exact-leaf BPF map policy is not daemon admission")
+	}
+	if _, set := os.LookupEnv(hostLSMCapabilityEnv); set {
+		log.Fatal("SECURITY BLOCKER: BPF LSM capability contract requires guarded run/restart or host-admit; daemon is not workload admission")
 	}
 	if _, set := os.LookupEnv(guardedHostProfileEnv); set {
 		log.Fatal("SECURITY BLOCKER: host protection profile requires guarded run or restart; daemon monitoring is not strict containment")
@@ -233,7 +369,8 @@ func startLinuxRuntime(preflight LinuxPreflightResult, cleanup func()) {
 	waitForStop(done)
 }
 
-func runLinuxPreflight() LinuxPreflightResult {
+// Capability-only preflight performs no remote policy acquisition.
+func runLinuxCapabilityPreflight() LinuxPreflightResult {
 	result := LinuxPreflightResult{
 		RuntimeOS:         runtime.GOOS,
 		RuntimeArch:       runtime.GOARCH,
@@ -259,10 +396,16 @@ func runLinuxPreflight() LinuxPreflightResult {
 
 	hasPrivilege := result.HasCapBPF || result.HasCapSysAdmin
 	result.EnforcementCapable = archSupported && cgroupV2 && hasPrivilege && memlockReady
-	// The shipping Linux loader constructs BPF instructions at runtime; it does not
-	// ship a generated object named "available". Actual load/attach is tested
-	// in attachEnforcer; this check only identifies a supported loader mode.
-	ebpfReady := linuxEBPFProgramReady(result.EBPFProgramStatus) && memlockReady
+	return result
+}
+
+func runLinuxPreflight() LinuxPreflightResult {
+	result := runLinuxCapabilityPreflight()
+	archSupported := archSupportsEnforcement(result.RuntimeArch)
+	cgroupV2 := result.CgroupV2
+	hasPrivilege := result.HasCapBPF || result.HasCapSysAdmin
+	// Actual BPF load and attach remain mandatory after preflight.
+	ebpfReady := linuxEBPFProgramReady(result.EBPFProgramStatus) && result.MemlockReady
 
 	config, controlPlaneStatus, policyErr := resolveLinuxRuntimePolicy(result)
 	result.ControlPlaneStatus = controlPlaneStatus

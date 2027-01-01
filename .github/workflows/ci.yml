@@ -122,6 +122,31 @@ jobs:
           docker image inspect gavel-control-plane:ci \
             --format '{{json .Config.Cmd}}' | grep 'api.main:app'
 
+      - name: Verify strict runtime authorization Rego with deployment OPA version
+        run: |
+          docker run --rm --network none \
+            -v "$PWD/policies/rego:/policies:ro" \
+            -v "$PWD/tests/rego:/tests:ro" \
+            openpolicyagent/opa:0.70.0 test \
+            /policies/authz.rego /tests/strict_runtime_validation_test.rego -v
+
+      - name: Prove prior OPA bundle lacks strict decision
+        run: |
+          set -euo pipefail
+          # Exact pre-SC07B authz.rego fixture with runtime_machine blocked.
+          # Legacy still allows; versioned decision must be undefined.
+          old_eval() {
+            docker run --rm --network none \
+              -v "$PWD/tests/rego/legacy:/legacy:ro" \
+              openpolicyagent/opa:0.70.0 eval \
+              --format=json --data /legacy/authz.rego --data /legacy/data.json \
+              --input /legacy/input.json "$1"
+          }
+          old_eval 'data.sentinel.api.authz.allow' \
+            | jq -e '.result[0].expressions[0].value == true'
+          old_eval 'data.sentinel.api.authz.strict_runtime_allow_v1' \
+            | jq -e '(.result // []) | length == 0'
+
   # ── Secret scanning ──────────────────────────────────────────────────────────
   secret-scan:
     name: Secret Scan
@@ -188,6 +213,14 @@ jobs:
         with:
           go-version-file: enforcer/go.mod
           cache: false
+      - name: Set up Python for actual strict controller fixture
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install existing control-plane dependencies for kernel fixture
+        run: |
+          python -m venv "$RUNNER_TEMP/gavel-kernel-python"
+          "$RUNNER_TEMP/gavel-kernel-python/bin/python" -m pip install -r control-plane/requirements.txt
       - name: Verify regression runner failure semantics
         run: python3 scripts/kernel_regression.py --self-test
       - name: Mount bpffs
@@ -197,7 +230,18 @@ jobs:
           fi
           findmnt -n -o FSTYPE --target /sys/fs/bpf | grep -qx bpf
       - name: Execute complete kernel assertion inventory
-        run: python3 scripts/kernel_regression.py --isolated-vm --evidence kernel-evidence
+        run: |
+          "$RUNNER_TEMP/gavel-kernel-python/bin/python" scripts/kernel_regression.py \
+            --isolated-vm --evidence kernel-evidence
+      - name: Execute registration-independent DAC mechanism control
+        run: |
+          set -euo pipefail
+          binary="$(mktemp /tmp/gavel-dac-test.XXXXXX)"
+          trap 'rm -f "$binary"' EXIT
+          go -C enforcer test -c -o "$binary" .
+          sudo -n env GAVEL_TEST_HOST_DAC=1 "$binary" -test.run '^(TestHostResourceDACBaseline|TestProtectedHostFileCreation)$' -test.v -test.count=1 -test.timeout=30s 2>&1 | tee kernel-evidence/host-dac.log
+          grep -q '^--- PASS: TestHostResourceDACBaseline ' kernel-evidence/host-dac.log
+          grep -q '^--- PASS: TestProtectedHostFileCreation ' kernel-evidence/host-dac.log
       - name: Execute systemd startup dependency proof
         run: |
           set -o pipefail
