@@ -1,6 +1,6 @@
 [Unit]
 Description=Gavel OS Control Plane — Policy engine and audit ledger
-Documentation=https://github.com/gavel-os/gavel
+Documentation=https://github.com/rastogivaibhav/gavel-os
 After=network-online.target postgresql.service redis.service
 Wants=network-online.target
 Requires=postgresql.service
