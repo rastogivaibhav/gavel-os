@@ -765,8 +765,8 @@ Result:
 **Use case:** Individual developer testing Gavel locally
 
 ```bash
-git clone https://github.com/gavel-os/gavel
-cd gavel
+git clone https://github.com/rastogivaibhav/gavel-os
+cd gavel-os
 cp .env.example .env
 docker compose up -d
 ```
@@ -1068,7 +1068,7 @@ Gavel provides the **OS-level enforcement foundation** that AI governance requir
 
 ## Contact & Resources
 
-- **GitHub:** https://github.com/gavel-os/gavel
+- **GitHub:** https://github.com/rastogivaibhav/gavel-os
 - **Documentation:** [docs/](docs/)
 - **Security Issue Reporting:** security@gavel-os.io
 - **License:** Apache 2.0

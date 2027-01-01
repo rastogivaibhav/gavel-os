@@ -11,8 +11,8 @@ Get Gavel running end-to-end in under 10 minutes.
 ## 1. Clone and configure
 
 ```bash
-git clone https://github.com/gavel-os/gavel
-cd gavel
+git clone https://github.com/rastogivaibhav/gavel-os
+cd gavel-os
 cp .env.example .env
 ```
 

@@ -1,6 +1,6 @@
 [Unit]
 Description=Gavel OS Enforcer — OS-level enforcement runtime for AI agents
-Documentation=https://github.com/gavel-os/gavel
+Documentation=https://github.com/rastogivaibhav/gavel-os
 After=network-online.target
 Wants=network-online.target
 # Restart if the control plane is temporarily unreachable at boot

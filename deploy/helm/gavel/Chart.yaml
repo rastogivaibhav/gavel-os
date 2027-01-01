@@ -10,10 +10,10 @@ keywords:
   - enforcement
   - ebpf
   - opa
-home: https://github.com/gavel-os/gavel
+home: https://github.com/rastogivaibhav/gavel-os
 sources:
-  - https://github.com/gavel-os/gavel
+  - https://github.com/rastogivaibhav/gavel-os
 maintainers:
   - name: Gavel OS
-    url: https://github.com/gavel-os/gavel
+    url: https://github.com/rastogivaibhav/gavel-os
 dependencies: []
