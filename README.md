@@ -10,8 +10,8 @@
 [![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)](control-plane/)
 [![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey)](#platform-support)
 [![OWASP Agentic Top 10](https://img.shields.io/badge/OWASP%20Agentic%20Top%2010-Addressed-success)](#owasp-agentic-top-10-coverage)
-[![CI](https://img.shields.io/github/actions/workflow/status/gavel-os/gavel/ci.yml?label=CI)](https://github.com/gavel-os/gavel/actions)
-[![Docker](https://img.shields.io/badge/Docker-ghcr.io%2Fgavel--os-blue?logo=docker)](https://ghcr.io/gavel-os/gavel-control-plane)
+[![CI](https://img.shields.io/github/actions/workflow/status/rastogivaibhav/gavel-os/ci.yml?label=CI)](https://github.com/rastogivaibhav/gavel-os/actions)
+[![Docker build](https://img.shields.io/badge/Docker-build-blue?logo=docker)](https://github.com/rastogivaibhav/gavel-os/actions/workflows/ci.yml)
 
 </div>
 
@@ -134,8 +134,8 @@ By default, `docker-compose.yml` exposes the control plane at **`http://localhos
 ### 1. Clone and configure
 
 ```bash
-git clone https://github.com/gavel-os/gavel
-cd gavel
+git clone https://github.com/rastogivaibhav/gavel-os
+cd gavel-os
 ```
 
 ### 2. Start the control plane
