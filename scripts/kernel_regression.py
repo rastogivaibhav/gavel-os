@@ -71,6 +71,7 @@ CASES = {
     "TestKernelHostSysctlPolicy": 30,
     "TestKernelHostServiceAdmission": 70,
     "TestKernelHostCompositePlacement": 120,
+    "TestKernelHostInheritedDescriptors": 120,
 }
 # Subprocess entry points, not standalone assertions. Their parent tests invoke them.
 HELPERS = {

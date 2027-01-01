@@ -153,11 +153,13 @@ func TestHostAdmissionProbe(t *testing.T){
  if err:=os.WriteFile(proof,cg,0600);err!=nil{t.Fatal(err)}
 }
 
-func TestKernelHostServiceAdmission(t *testing.T){runHostServiceAdmissionFixture(t,false)}
+func TestKernelHostServiceAdmission(t *testing.T){runHostServiceAdmissionFixture(t,false,false)}
 
-func TestKernelHostCompositePlacement(t *testing.T){runHostServiceAdmissionFixture(t,true)}
+func TestKernelHostCompositePlacement(t *testing.T){runHostServiceAdmissionFixture(t,true,false)}
 
-func runHostServiceAdmissionFixture(t *testing.T,composite bool){
+func TestKernelHostInheritedDescriptors(t *testing.T){runHostServiceAdmissionFixture(t,true,true)}
+
+func runHostServiceAdmissionFixture(t *testing.T,composite,descriptors bool){
  t.Helper()
  if os.Getenv("GAVEL_RUN_KERNEL_TESTS")!="1"{t.Skip("authorized disposable VM only")}
  if os.Geteuid()!=0{t.Fatal("requires root")}
@@ -221,6 +223,13 @@ func runHostServiceAdmissionFixture(t *testing.T,composite bool){
  }
  control("allow",false);control("fd-control",true)
  r:=hostAdmissionRequest{Slice:slice,UID:421375,GID:421375,Device:hostDeviceRule{2,1,5},Sysctl:"kernel/hostname",Argv:argv("deny")}
+ var fdFixture *hostInheritedFixture
+ if descriptors{
+  // Open all four resources before any protection in this slice exists.
+  fdFixture=newHostInheritedFixture(t,dir,exe,cg)
+  fdFixture.positive(t,"",false)
+  fdFixture.positive(t,"",true)
+ }
  var guarded func(string)
  var baselineRaw string
  if composite{
@@ -322,6 +331,14 @@ func runHostServiceAdmissionFixture(t *testing.T,composite bool){
   // Actual guarded payload validates birth and device effects, not just
   // generated command. Actual service fixture below observes all controls.
   guarded("denied")
+  if fdFixture!=nil{
+   // All six required policies are live. Deliberate direct inheritance
+   // tests acquisition-only limitations, not an admitted payload.
+   fdFixture.positive(t,direct,true)
+   fdFixture.positive(t,direct,false)
+   fdFixture.admitted(t,r)
+   t.Log("KERNEL PROOF: inherited descriptor qualification completed under composite admission")
+  }
   t.Log("KERNEL PROOF: composite guarded and service admission reject missing/wrong components and exact-parent mismatch")
  }
  cmd,err:=hostAdmissionCommand(r);if err!=nil{t.Fatal(err)}

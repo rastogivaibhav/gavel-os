@@ -98,6 +98,7 @@ func hostAdmissionCommand(r hostAdmissionRequest)(*exec.Cmd,error){
   "--property=RestrictNamespaces=yes",
   "--property=SystemCallFilter=~bpf perf_event_open unshare setns",
   "--property=SystemCallErrorNumber=EUCLEAN",
+  "--property=FileDescriptorStoreMax=0",
   "--property=StandardInput=null",
   "--property=StandardOutput=journal",
   "--property=StandardError=journal",
@@ -131,6 +132,11 @@ func hostAdmissionCommand(r hostAdmissionRequest)(*exec.Cmd,error){
 
 func runHostAdmission(r hostAdmissionRequest)error{
  cmd,err:=hostAdmissionCommand(r);if err!=nil{return err}
+ // No ambient resources are intentionally supplied to the systemd-run
+ // client. The service itself is created independently by systemd.
+ // Fail closed if the kernel cannot seal ambient descriptors.
+ if err:=sealAmbientDescriptors();err!=nil{return fmt.Errorf("service descriptor isolation: %w",err)}
+ cmd.Stdin=nil
  cmd.Stdout=os.Stdout;cmd.Stderr=os.Stderr
  return cmd.Run()
 }

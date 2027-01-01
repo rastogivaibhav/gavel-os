@@ -414,6 +414,9 @@ func runGuardedAgentWithPinCheckpoint(argv []string, approval string, checkpoint
 	if mandatory!=nil{
 		if err:=mandatory.verify(preflight.CgroupPath,cgfd,subtree,perf,userns,setns);err!=nil{return fmt.Errorf("SECURITY BLOCKER: pre-spawn mandatory host protection: %w",err)}
 	}
+	// Re-seal immediately after final policy readbacks, before exec.
+	// Only the intentionally supplied filter is remapped by os/exec.
+	if err:=sealAmbientDescriptors();err!=nil{return fmt.Errorf("SECURITY BLOCKER: final descriptor isolation: %w",err)}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("SECURITY BLOCKER: protected process could not be spawned inside cgroup: %w", err)
 	}
